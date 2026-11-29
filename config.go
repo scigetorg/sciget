@@ -53,6 +53,7 @@ var configKeys = []configKey{
 	{name: "tmp_vars", kind: listKind, check: eachElement(checkEnvName)},
 	{name: "tmp_target", check: checkBindTarget},
 	{name: "use_catalog_args", kind: boolKind},
+	{name: "arch_from_names", kind: boolKind},
 	{name: "max_catalog_size", kind: numberKind, check: checkCatalogSize},
 	{name: "display_start_command", kind: listKind, check: eachElement(checkArg)},
 	{name: "display_start_seconds", kind: numberKind, check: checkSeconds},

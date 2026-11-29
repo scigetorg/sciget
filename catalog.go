@@ -92,6 +92,14 @@ func readContainers(catalogName string) ([]container, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg, err := readConfig()
+	if err != nil {
+		return nil, err
+	}
+	archFromNames, err := cfg.getBool("arch_from_names")
+	if err != nil {
+		return nil, err
+	}
 	var all []container
 	seen := map[string]bool{}
 	for _, cat := range used {
@@ -100,7 +108,11 @@ func readContainers(catalogName string) ([]container, error) {
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
-		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), cj.Init != "")
+		parse := func(data []byte) ([]container, error) { return parseCatalog(data, archFromNames) }
+		if cj.Init != "" {
+			parse = parseModuleCatalog
+		}
+		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), parse)
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
@@ -171,19 +183,15 @@ func (e *notDownloadedError) Error() string {
 	return fmt.Sprintf("no catalog at %s; run 'sciget refresh'", e.path)
 }
 
-// loadCatalog reads apps.json at path, a module catalog's when modules is
-// set, and returns its containers, sorted by tool and then by version.
-func loadCatalog(path string, modules bool) ([]container, error) {
+// loadCatalog reads apps.json at path and returns the containers parse
+// finds in it.
+func loadCatalog(path string, parse func([]byte) ([]container, error)) ([]container, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &notDownloadedError{path: path}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog: %w", err)
-	}
-	parse := parseCatalog
-	if modules {
-		parse = parseModuleCatalog
 	}
 	containers, err := parse(data)
 	if err != nil {
@@ -202,7 +210,7 @@ func runsHere(arch string) bool {
 	switch strings.ToLower(arch) {
 	case "":
 		return true
-	case "x86_64", "amd64":
+	case "x86_64", "amd64", "x64":
 		return hostArch == "amd64"
 	case "aarch64", "arm64":
 		return hostArch == "arm64"
@@ -210,13 +218,26 @@ func runsHere(arch string) bool {
 	return false
 }
 
+// archWord matches an architecture word set off by the start or end, a
+// space or one of "_-.+", so "ants_arm64" matches and "eharmonize" does not.
+var archWord = regexp.MustCompile(`(?i)(?:^|[ _.+-])(arm64|aarch64|x86_64|amd64|x64)(?:$|[ _.+-])`)
+
+// archInName returns the first architecture word in s, or "".
+func archInName(s string) string {
+	if m := archWord.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // valueOptions are the apptainer_args options whose next word is their
 // value. Add one when a catalog needs it.
 var valueOptions = []string{"--bind", "-B"}
 
 // parseCatalog returns the containers in data, the JSON of apps.json,
-// sorted by tool and then by version.
-func parseCatalog(data []byte) ([]container, error) {
+// sorted by tool and then by version. With archFromNames, an entry without
+// an architecture takes one from an arch word in its tool or key.
+func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
 	var tools map[string]catalogTool
 	if err := json.Unmarshal(data, &tools); err != nil {
 		return nil, err
@@ -304,7 +325,11 @@ func parseCatalog(data []byte) ([]container, error) {
 			if app.Exec != "" {
 				c.graphical = true
 			}
-			if (app.ShowInApplist == nil || *app.ShowInApplist) && runsHere(app.Architecture) {
+			arch := app.Architecture
+			if arch == "" && archFromNames {
+				arch = archInName(tool + " " + key)
+			}
+			if (app.ShowInApplist == nil || *app.ShowInApplist) && runsHere(arch) {
 				c.hidden = false
 				if app.Exec != "" {
 					label, _, _ := strings.Cut(key, "-")

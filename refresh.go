@@ -148,7 +148,7 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		if apps, _, err = read(appsLink); err != nil {
 			return false, false, err
 		}
-		parse := parseCatalog
+		parse := func(data []byte) ([]container, error) { return parseCatalog(data, false) }
 		if cj.Init != "" {
 			parse = parseModuleCatalog
 		}

@@ -99,6 +99,9 @@ func exampleURL(name string) string {
 }
 
 func TestRun(t *testing.T) {
+	oldArch := hostArch
+	hostArch = "amd64"
+	t.Cleanup(func() { hostArch = oldArch })
 	const helpText = "Usage:\n  sciget [flags]\n  sciget [command]\n"
 	const usageHint = "\nRun 'sciget help' for usage.\n"
 	const fslCatalog = `{"fsl": {"categories": ["image registration"], "apps": {
@@ -171,6 +174,7 @@ func TestRun(t *testing.T) {
 		"tmp_vars\t[\"TMP\",\"TMPDIR\",\"TEMP\",\"TEMPDIR\"]\tdefault\n" +
 		"tmp_target\t/tmp\tdefault\n" +
 		"use_catalog_args\ttrue\tdefault\n" +
+		"arch_from_names\ttrue\tdefault\n" +
 		"max_catalog_size\t67108864\tdefault\n" +
 		"display_start_command\t[]\tdefault\n" +
 		"display_start_seconds\t30\tdefault\n" +
@@ -247,6 +251,12 @@ func TestRun(t *testing.T) {
 		{name: "completion takes no arguments", args: []string{"completion", "bash", "x"}, wantCode: 2,
 			wantStderr: "sciget: unknown command \"x\" for \"sciget completion bash\"" + usageHint},
 
+		{name: "find hides a tool named for another architecture", args: []string{"find", "ants"},
+			catalogs:   []testCatalog{{name: "neuroimaging", apps: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`}},
+			wantStderr: "No containers match \"ants\".\n"},
+		{name: "find with arch_from_names off shows it", args: []string{"find", "ants"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`}},
+			config:   `{"arch_from_names": false}`, wantStdoutHas: "ants_arm64/2.6.5"},
 		{name: "find no match", args: []string{"find", "spm"}, catalogs: neuroimaging,
 			wantStderr: "No containers match \"spm\".\n"},
 		{name: "find no match joins words", args: []string{"find", "spm", "12"}, catalogs: neuroimaging,

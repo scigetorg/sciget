@@ -123,6 +123,15 @@ trusts its publisher to run code as you: a module run has no sandbox, and
 sees everything your account can. Module catalogs are added on their own,
 not through a domains file, and have no share (`--dir`).
 
+## Architectures
+
+A build for another CPU is hidden from `find`, completion and the
+interface (`find --all` shows it). An entry's `architecture` field says
+which CPU it is for (`x86_64`, `amd64`, `x64`, `aarch64` or `arm64`).
+Without one, sciget reads an arch word set off by a space or `_-.+` in the
+tool or entry name, such as `ants_arm64`; `sciget config set
+arch_from_names false` turns that off. An entry with neither runs anywhere.
+
 ## Commands
 
 | Command | What it does |
@@ -130,7 +139,7 @@ not through a domains file, and have no share (`--dir`).
 | `sciget` or `sciget ui` | Browse and launch containers in a full-screen interface |
 | `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name wins |
 | `sciget refresh` | Download the latest catalogs in use |
-| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones) |
+| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
 | `sciget exec <tool/version> <command> [args...]` | Run a command in a container, or with a module catalog entry's modules loaded |
 | `sciget shell <tool/version>` | Open a shell in a container, or with a module catalog entry's modules loaded |
