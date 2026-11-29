@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // isDomainsFile reports whether data is a domains file: several catalog
@@ -42,6 +43,13 @@ func splitDomains(data []byte) (map[string][]byte, error) {
 		if json.Unmarshal(value, &fields) != nil || fields == nil {
 			catalogs[key] = value // not an object, so its own check fails
 			continue
+		}
+		// encoding/json matches keys in any case, so no spelling of a
+		// domain's own schemaVersion may outrank the file's.
+		for k := range fields {
+			if strings.EqualFold(k, "schemaVersion") {
+				delete(fields, k)
+			}
 		}
 		fields["schemaVersion"] = json.RawMessage("1")
 		data, err := json.Marshal(fields)

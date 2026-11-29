@@ -113,7 +113,7 @@ func newHTTPClient(cfg config) (*http.Client, error) {
 
 // refreshCatalog reads cat's catalog JSON with read (taking its domain
 // from a domains file), then its apps list, and if either differs from the
-// copy in dir, replaces it there: apps.json, then catalog.json. An empty
+// copy in dir, replaces it there: catalog.json, then apps.json. An empty
 // catalog's apps list is {}. It reports whether it replaced either and
 // whether the catalog is empty. Any failure leaves the copy as it was.
 // Each success also writes the URL to dir's url file.
@@ -135,9 +135,12 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 			return false, false, fmt.Errorf("domain %q is no longer in %s", cat.Domain, cat.URL)
 		}
 	}
-	_, appsLink, err := checkCatalogJSON(data, base)
+	cj, appsLink, err := checkCatalogJSON(data, base)
 	if err != nil {
 		return false, false, fmt.Errorf("%s is not a valid catalog JSON: %w", cat.URL, err)
+	}
+	if cj.Init != "" && cat.Dir != "" {
+		return false, false, fmt.Errorf("%s is a module catalog, which has no share; add it again without --dir", cat.URL)
 	}
 	empty = appsLink == ""
 	apps := []byte("{}")
@@ -145,7 +148,11 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		if apps, _, err = read(appsLink); err != nil {
 			return false, false, err
 		}
-		containers, err := parseCatalog(apps)
+		parse := parseCatalog
+		if cj.Init != "" {
+			parse = parseModuleCatalog
+		}
+		containers, err := parse(apps)
 		if err == nil && len(containers) == 0 {
 			err = errors.New("no containers")
 		}
@@ -161,12 +168,13 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		return false, false, fmt.Errorf("writing catalog: %w", err)
 	}
 	// The two files are not replaced as one: if the second write fails, the
-	// next refresh puts it right.
+	// next refresh puts it right. The catalog JSON goes first, since it says
+	// how to read the apps list.
 	for _, file := range []struct {
 		name string
 		data []byte
 		mode os.FileMode
-	}{{"apps.json", apps, 0o644}, {"catalog.json", data, 0o600}} {
+	}{{"catalog.json", data, 0o600}, {"apps.json", apps, 0o644}} {
 		path := filepath.Join(dir, file.name)
 		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, file.data) {
 			continue

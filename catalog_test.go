@@ -185,7 +185,7 @@ func TestLoadCatalog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			containers, err := loadCatalog(path)
+			containers, err := loadCatalog(path, false)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)

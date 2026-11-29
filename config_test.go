@@ -365,6 +365,7 @@ func TestWriteConfigList(t *testing.T) {
 		{"warn_missing_checksum", "false"},
 		{"auto_pull", "false"},
 		{"parallel_pulls", "3"},
+		{"lmod_init_roots", `["/cvmfs/software.eessi.io"]`},
 	}
 	var piped, aligned strings.Builder
 	width := len(cacheDir)

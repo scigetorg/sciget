@@ -1,8 +1,9 @@
 # sciget
 
-Install and run containerised scientific software, on a workstation or an HPC
-login node. sciget reads a catalog of published containers, fetches each
-container's image, and runs it through Apptainer. One static binary, no root.
+Install and run scientific software, on a workstation or an HPC login node.
+sciget reads catalogs of published containers, fetches each container's image,
+and runs it through Apptainer. It also runs software from module stacks such
+as EESSI (see Module catalogs). One static binary, no root.
 
 > **Status: not yet released.** sciget runs containers on a CVMFS share or
 > downloaded with `sciget pull` from Nectar or S3, and `sciget install` makes
@@ -60,7 +61,7 @@ serve its containers. The file's name does not matter.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `schemaVersion` | yes | 1 |
+| `schemaVersion` | yes | 1; 2 for a module catalog (see Module catalogs) |
 | `appJsonUrl` | no | The apps list: a URL, or relative to this file. Without it the catalog is empty until a later `sciget refresh` finds one |
 | `downloadUrls` | no | Mirrors for the containers, tried in order; each https with `{file}` once. Without them, containers come only from a share (`--dir`) |
 | `title`, `description` | no | Shown in a later release |
@@ -69,6 +70,52 @@ Other keys are ignored. A **domains file** holds several catalogs under
 keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 `sciget catalog add <name> <url>` adds one catalog per key, named
 `<name>-<key>`. Running it again adds only keys new to the file.
+
+## Module catalogs
+
+A module catalog lists host modules from a module stack, such as
+[EESSI](https://www.eessi.io), instead of containers. Its catalog file has
+`schemaVersion` 2 and an `init` script that sets up the stack's `module`
+command:
+
+```json
+{
+  "schemaVersion": 2,
+  "title": "EESSI 2025.06",
+  "init": "/cvmfs/software.eessi.io/versions/2025.06/init/lmod/bash",
+  "appJsonUrl": "apps.json"
+}
+```
+
+Its apps list is a JSON array. Each entry names the modules to load, the
+stack's own module first:
+
+```json
+[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics",
+  "categories": ["chemistry"], "modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]
+```
+
+To try it on a machine with EESSI mounted, save the two files above as
+`catalog.json` and `apps.json` in one folder, then, from that folder:
+
+```sh
+sciget catalog add eessi-2025.06 ./catalog.json
+sciget refresh
+sciget exec --catalog eessi-2025.06 gromacs/2025.2 gmx --version
+```
+
+`sciget exec` sources `init` in bash, purges any loaded modules, loads the
+entry's modules and runs the command on the host, not in a container;
+`sciget shell` opens bash with them loaded. Nothing is downloaded: when
+`init` is missing (the stack is not mounted) there is nothing to run. The
+run inherits your environment, as `module load` in a terminal does.
+
+`init` must sit under one of `lmod_init_roots` (default
+`["/cvmfs/software.eessi.io"]`); an admin adds a site's stack with
+`sciget config set --system lmod_init_roots '[...]'`. Adding any catalog
+trusts its publisher to run code as you: a module run has no sandbox, and
+sees everything your account can. Module catalogs are added on their own,
+not through a domains file, and have no share (`--dir`).
 
 ## Commands
 
@@ -79,8 +126,8 @@ keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 | `sciget refresh` | Download the latest catalogs in use |
 | `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
-| `sciget exec <tool/version> <command> [args...]` | Run a command in a container |
-| `sciget shell <tool/version>` | Open a shell in a container |
+| `sciget exec <tool/version> <command> [args...]` | Run a command in a container, or with a module catalog entry's modules loaded |
+| `sciget shell <tool/version>` | Open a shell in a container, or with a module catalog entry's modules loaded |
 | `sciget pull <tool/version>...` | Download containers into `container_dir`, `parallel_pulls` (3) at a time |
 | `sciget install <tool/version>...` | Download containers, then make a module for each, so `module load` works |
 | `sciget doctor` | Report problems, such as stopped downloads, and the commands that fix them |

@@ -26,6 +26,8 @@ type testCatalog struct {
 	unused bool // registered with "use": false
 	// noMirrors leaves downloadUrls out of its cached catalog.json.
 	noMirrors bool
+	// init makes its cached catalog.json a module catalog's, with this init.
+	init string
 }
 
 // exampleDir holds the catalog JSONs exampleURL writes.
@@ -113,6 +115,8 @@ func TestRun(t *testing.T) {
 	const noneInUse = "sciget: no catalogs in use; run 'sciget catalog use <name>'\n"
 	neuroimaging := []testCatalog{{name: "neuroimaging", apps: fslCatalog}}
 	const fslStored = "fsl_6.0.3_20200905/fsl_6.0.3_20200905.simg"
+	const moduleApps = `[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics", "categories": ["chemistry"],
+		"modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]`
 	const fuseCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--bind", "/dev/fuse"]}}}}`
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -125,6 +129,10 @@ func TestRun(t *testing.T) {
 	domainsURL := exampleDomains(labCatalogJSONApps, fslCatalogJSONApps)
 	badURL := filepath.Join(exampleDir, "bad.json")
 	if err := os.WriteFile(badURL, []byte(`{"appJsonUrl": "apps.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moduleURL := filepath.Join(exampleDir, "module.json")
+	if err := os.WriteFile(moduleURL, []byte(`{"schemaVersion": 2, "init": "/cvmfs/software.eessi.io/x/init/bash", "appJsonUrl": "apps.json"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	emptyURL := filepath.Join(exampleDir, "empty.json")
@@ -171,7 +179,8 @@ func TestRun(t *testing.T) {
 		"update_url\thttps://github.com/scigetorg/sciget/releases/latest\tdefault\n" +
 		"warn_missing_checksum\tfalse\tdefault\n" +
 		"auto_pull\tfalse\tdefault\n" +
-		"parallel_pulls\t3\tdefault\n"
+		"parallel_pulls\t3\tdefault\n" +
+		"lmod_init_roots\t[\"/cvmfs/software.eessi.io\"]\tdefault\n"
 	var keyNames []string
 	for _, key := range configKeys {
 		keyNames = append(keyNames, key.name)
@@ -316,8 +325,8 @@ func TestRun(t *testing.T) {
 		{name: "apptainer shell takes one name", args: []string{"apptainer", "shell", "fsl/6.0.3", "bash"},
 			catalogs: neuroimaging, wantCode: 2, wantStderrHas: "accepts 1 arg(s), received 2"},
 
-		{name: "exec in help", args: []string{"--help"}, wantStdoutHas: "  exec        Run a command in a container\n"},
-		{name: "shell in help", args: []string{"--help"}, wantStdoutHas: "  shell       Open a shell in a container\n"},
+		{name: "exec in help", args: []string{"--help"}, wantStdoutHas: "  exec        Run a command in a container, or with modules loaded\n"},
+		{name: "shell in help", args: []string{"--help"}, wantStdoutHas: "  shell       Open a shell in a container, or with modules loaded\n"},
 		{name: "exec", args: []string{"exec", "fsl/6.0.3", "bet", "--help"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			wantExec: []string{"/bin/sh", "--silent", "exec", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored, "bet", "--help"}},
@@ -363,6 +372,45 @@ func TestRun(t *testing.T) {
 		{name: "install --catalog of an unknown catalog", args: []string{"install", "--catalog", "nope", "fsl/6.0.3"},
 			catalogs: neuroimaging, wantCode: 1, wantStderr: "sciget: no catalog named \"nope\"; run 'sciget catalog list'\n"},
 
+		{name: "find lists a module entry", args: []string{"find", "gromacs"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\teessi\tchemistry\t\t\n"},
+		{name: "a module entry shadows a container of the same name", args: []string{"find", "gromacs"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`}},
+			wantStdout: "gromacs/2025.2\teessi\tchemistry\t\t\ngromacs/2025.2\tneuroimaging\t\t\t(shadowed)\n"},
+		{name: "a container shadows a module entry of the same name", args: []string{"find", "gromacs"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`},
+				{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\tneuroimaging\t\t\t\ngromacs/2025.2\teessi\tchemistry\t\t(shadowed)\n"},
+		{name: "module names complete with their description", args: []string{"__complete", "exec", "gromacs/"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\tMolecular dynamics\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "lmod_init_roots must be absolute", args: []string{"config", "set", "lmod_init_roots", `["cvmfs"]`},
+			config: "{}", wantCode: 2, wantStderrHas: "must be an absolute path"},
+		{name: "info of a module entry", args: []string{"info", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "Name:        gromacs/2025.2\nCatalog:     eessi\nDescription: Molecular dynamics\nCategories:  chemistry\n" +
+				"Modules:     EESSI/2025.06 GROMACS/2025.2-foss-2025a\nInit:        <cwd>/main_test.go\n" +
+				"Load:        source <cwd>/main_test.go && module load EESSI/2025.06 GROMACS/2025.2-foss-2025a\n" +
+				"Run:         sciget exec --catalog eessi gromacs/2025.2 <command>\n"},
+		{name: "exec of a module entry hands over to bash", args: []string{"exec", "--dry-run", "gromacs/2025.2", "gmx", "--version"},
+			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 EESSI/2025.06 GROMACS/2025.2-foss-2025a -- gmx --version\n"},
+		{name: "exec of a module entry with init outside lmod_init_roots", args: []string{"exec", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantStderrHas: "is not under lmod_init_roots [\"/cvmfs/software.eessi.io\"]"},
+		{name: "exec of a module entry whose init is missing", args: []string{"exec", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/no-init"}},
+			config:   `{"lmod_init_roots": ["` + physicalCwd + `"]}`, wantCode: 1,
+			wantStderr: "sciget: init script not found: " + physicalCwd + "/no-init; nothing to run until it is mounted\n"},
+		{name: "hidden apptainer exec refuses a module entry", args: []string{"apptainer", "exec", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module, not a container; run: sciget exec --catalog eessi gromacs/2025.2 gmx\n"},
+		{name: "pull refuses a module entry before downloading", args: []string{"pull", "fsl/6.0.3", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}, {name: "neuroimaging", apps: fslCatalog}},
+			wantCode: 1, wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module; there is nothing to download\n"},
 		{name: "find without catalogs", args: []string{"find"}, wantCode: 1, wantStderr: noCatalogs},
 		{name: "find with none in use", args: []string{"find"}, wantCode: 1, wantStderr: noneInUse,
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fslCatalog, unused: true}}},
@@ -621,7 +669,11 @@ func TestRun(t *testing.T) {
 				{name: "sci-neuro", url: placeholderURL, domain: "neuro"}},
 			wantStdoutHas: "fsl/6.0.3"},
 		{name: "catalog add an invalid catalog JSON", args: []string{"catalog", "add", "bad", badURL}, wantCode: 1,
-			wantStderr: "sciget: " + badURL + " is not a valid catalog JSON: schemaVersion must be 1\n"},
+			wantStderr: "sciget: " + badURL + " is not a valid catalog JSON: schemaVersion must be 1 or 2\n"},
+		{name: "catalog add a module catalog", args: []string{"catalog", "add", "eessi", moduleURL},
+			wantStdout: "Catalog \"eessi\" added at the top. Run 'sciget refresh' to download it.\n"},
+		{name: "catalog add a module catalog with a share", args: []string{"catalog", "add", "eessi", moduleURL, "--dir", "/srv/share"},
+			wantCode: 1, wantStderr: "sciget: " + moduleURL + " is a module catalog, which has no share; add it without --dir\n"},
 		{name: "catalog add a relative file", args: []string{"catalog", "add", "rel", relativeURL},
 			wantStdout: "Catalog \"rel\" added at the top. Run 'sciget refresh' to download it.\n",
 			wantList:   []catalog{{Name: "rel", URL: exampleURL("relative"), Use: true}}},
@@ -924,6 +976,9 @@ func TestRun(t *testing.T) {
 						catalogJSON := testCatalogJSON
 						if tc.noMirrors {
 							catalogJSON = `{"schemaVersion": 1, "appJsonUrl": "apps.json"}`
+						}
+						if tc.init != "" {
+							catalogJSON = `{"schemaVersion": 2, "appJsonUrl": "apps.json", "init": "` + tc.init + `"}`
 						}
 						if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(catalogJSON), 0o600); err != nil {
 							t.Fatal(err)

@@ -64,6 +64,8 @@ func (m *model) launch(i int) tea.Cmd {
 		return nil
 	}
 	switch loc := m.location; {
+	case len(c.modules) > 0:
+		// Nothing to download: sciget shell says if the init is missing.
 	case strings.HasPrefix(loc, notHere):
 		return m.requestPull(c)
 	case loc == checking || loc == "":

@@ -33,6 +33,11 @@ type container struct {
 	shadowed      bool     // an earlier catalog in use has the same name
 	entries       []entry  // visible entries with a command, in key order
 	published     download // the image's size and SHA-256, if the catalog gives them
+
+	// A module catalog's entries have no image: they are host modules.
+	modules     []string // the modules to load, the stack's first; none for a container
+	init        string   // the catalog's script that sets up the module command
+	description string
 }
 
 // entry is a visible catalog entry that runs a command in its container,
@@ -90,17 +95,19 @@ func readContainers(catalogName string) ([]container, error) {
 	var all []container
 	seen := map[string]bool{}
 	for _, cat := range used {
-		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"))
+		// The catalog JSON first, since it says how to read the apps list.
+		cj, err := loadCatalogJSON(filepath.Join(cat.dir(cacheDir), "catalog.json"))
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
-		mirrors, err := loadMirrors(filepath.Join(cat.dir(cacheDir), "catalog.json"))
+		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), cj.Init != "")
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
 		for _, c := range containers {
 			c.catalog = cat.Name
-			c.mirrors = mirrors
+			c.mirrors = cj.DownloadURLs
+			c.init = cj.Init
 			c.shadowed = seen[c.name()]
 			seen[c.name()] = true
 			all = append(all, c)
@@ -129,22 +136,22 @@ func namedCatalog(name string) (cacheDir string, used []catalog, err error) {
 	return cacheDir, catalogs[i : i+1], nil
 }
 
-// loadMirrors returns the download URLs in the catalog JSON at path, or
-// none when there is no such file, so a catalog last refreshed by an older
-// sciget still lists its containers.
-func loadMirrors(path string) ([]string, error) {
+// loadCatalogJSON returns the catalog JSON at path, or an empty one when
+// there is no such file, so a catalog last refreshed by an older sciget
+// still lists its containers.
+func loadCatalogJSON(path string) (catalogJSON, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return catalogJSON{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading catalog: %w", err)
+		return catalogJSON{}, fmt.Errorf("reading catalog: %w", err)
 	}
 	c, err := parseCatalogJSON(data)
 	if err != nil {
-		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
+		return catalogJSON{}, fmt.Errorf("reading catalog %s: %w", path, err)
 	}
-	return c.DownloadURLs, nil
+	return c, nil
 }
 
 // catalogError is why the catalog in use called name could not be read.
@@ -165,9 +172,9 @@ func (e *notDownloadedError) Error() string {
 	return fmt.Sprintf("no catalog at %s; run 'sciget refresh'", e.path)
 }
 
-// loadCatalog reads apps.json at path and returns its containers, sorted by
-// tool and then by version.
-func loadCatalog(path string) ([]container, error) {
+// loadCatalog reads apps.json at path, a module catalog's when modules is
+// set, and returns its containers, sorted by tool and then by version.
+func loadCatalog(path string, modules bool) ([]container, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &notDownloadedError{path: path}
@@ -175,7 +182,11 @@ func loadCatalog(path string) ([]container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog: %w", err)
 	}
-	containers, err := parseCatalog(data)
+	parse := parseCatalog
+	if modules {
+		parse = parseModuleCatalog
+	}
+	containers, err := parse(data)
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
 	}

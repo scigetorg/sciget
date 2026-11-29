@@ -297,9 +297,12 @@ func newCatalogs(c catalog, system bool) (catalogs []catalog, empty []string, er
 		return nil, nil, err
 	}
 	if !isDomainsFile(data) {
-		_, apps, err := checkCatalogJSON(data, base)
+		cj, apps, err := checkCatalogJSON(data, base)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s is not a valid catalog JSON: %w", c.URL, err)
+		}
+		if cj.Init != "" && c.Dir != "" {
+			return nil, nil, fmt.Errorf("%s is a module catalog, which has no share; add it without --dir", c.URL)
 		}
 		if apps == "" {
 			empty = []string{c.Name}

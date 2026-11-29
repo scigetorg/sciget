@@ -42,6 +42,10 @@ func (m model) buttons() []button {
 	if m.pullOf(c.name()) != nil {
 		return []button{{kind: "cancel", label: "×  Cancel install", caption: "stop, and delete any partial download", col: m.th.err.GetForeground()}}
 	}
+	if len(c.modules) > 0 {
+		// A host module: nothing to install, and no graphical entries yet.
+		return []button{{kind: "terminal", label: "›_ Open a terminal", caption: "a shell with its modules loaded · type exit to return", col: m.th.term}}
+	}
 	missing := strings.HasPrefix(m.location, notHere)
 	older := strings.Contains(m.location, "older build")
 	noModule := strings.HasPrefix(m.module, "none") || strings.Contains(m.module, "older build")

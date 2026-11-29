@@ -1,5 +1,6 @@
-// Sciget installs containerised scientific software as desktop launchers and
-// runs the containers through Apptainer.
+// Sciget installs and runs scientific software from catalogs: containers,
+// run through Apptainer, and host modules from module stacks such as EESSI,
+// loaded through Lmod.
 package main
 
 import (
@@ -61,7 +62,7 @@ func exitCode(err error, stderr io.Writer) int {
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "sciget",
-		Short: "Install and run containerised scientific software",
+		Short: "Install and run scientific software: containers, or host modules",
 
 		Version: version,
 

@@ -62,6 +62,7 @@ var configKeys = []configKey{
 	{name: "warn_missing_checksum", kind: boolKind},
 	{name: "auto_pull", kind: boolKind},
 	{name: "parallel_pulls", kind: numberKind, check: checkParallelPulls},
+	{name: "lmod_init_roots", kind: listKind, check: eachElement(checkHostPath)},
 }
 
 //go:embed defaults.json

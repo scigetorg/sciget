@@ -13,7 +13,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// runApptainer hands over to Apptainer and can be replaced by tests.
+// runApptainer hands over to Apptainer, or to bash for a module catalog,
+// and can be replaced by tests.
 var runApptainer = execApptainer
 
 // location is where a container was found: its path, the catalog whose
@@ -192,11 +193,11 @@ func findContainer(dir, layout string, c container) (string, error) {
 	return path, nil
 }
 
-// execApptainer replaces sciget with the Apptainer binary at path. It
-// returns only on failure.
+// execApptainer replaces sciget with the program at path: Apptainer, or
+// bash for a module catalog. It returns only on failure.
 func execApptainer(path string, args, env []string) error {
 	if err := syscall.Exec(path, args, env); err != nil {
-		return fmt.Errorf("running apptainer: %w", err)
+		return fmt.Errorf("running %s: %w", filepath.Base(path), err)
 	}
 	return nil
 }
@@ -408,7 +409,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:               verb + " <tool/version>",
-		Short:             "Open a shell in a container",
+		Short:             "Open a shell in a container, or with modules loaded",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -427,6 +428,15 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 			cfg, err := readConfig()
 			if err != nil {
 				return err
+			}
+			if len(c.modules) > 0 {
+				if cmd.Parent().Name() == "apptainer" {
+					// Module wrappers call this verb for a container; never
+					// run a host module in its place.
+					return fmt.Errorf("%s in catalog %s is a module, not a container; run: %s", c.name(), c.catalog,
+						shellJoin(append([]string{"sciget", verb, "--catalog", c.catalog, c.name()}, args[1:]...)))
+				}
+				return runModule(cfg, cmd.OutOrStdout(), c, args[1:], dryRun)
 			}
 			loc, err := locate(cfg, c)
 			var missing notOnMachineError
@@ -465,7 +475,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 	}
 	if verb == "exec" {
 		cmd.Use += " <command> [args...]"
-		cmd.Short = "Run a command in a container"
+		cmd.Short = "Run a command in a container, or with modules loaded"
 		cmd.Args = func(cmd *cobra.Command, args []string) error {
 			if err := cobra.MinimumNArgs(2)(cmd, args); err != nil {
 				return usageError{err.Error()}
@@ -473,7 +483,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 			return nil
 		}
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the Apptainer command instead of running it")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the command sciget would run instead of running it")
 	addCatalogFlag(cmd)
 	cmd.Flags().SetInterspersed(false)
 	return cmd

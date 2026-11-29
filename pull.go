@@ -410,7 +410,8 @@ func newPullCommand() *cobra.Command {
 }
 
 // lookupContainers returns the winning container for each name, once each,
-// so every name is checked before anything is downloaded. cmd's --catalog,
+// so every name is checked, and refused if it is a module, before anything
+// is downloaded. cmd's --catalog,
 // if given, picks the catalog to look in.
 func lookupContainers(cmd *cobra.Command, names []string) ([]container, error) {
 	catalogName, err := catalogFlag(cmd)
@@ -426,6 +427,9 @@ func lookupContainers(cmd *cobra.Command, names []string) ([]container, error) {
 		c, err := lookupContainer(containers, name, catalogName)
 		if err != nil {
 			return nil, err
+		}
+		if len(c.modules) > 0 {
+			return nil, fmt.Errorf("%s in catalog %s is a module; there is nothing to download", c.name(), c.catalog)
 		}
 		if !slices.ContainsFunc(cs, func(x container) bool { return x.name() == c.name() }) {
 			cs = append(cs, c)

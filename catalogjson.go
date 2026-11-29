@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -15,13 +16,15 @@ import (
 // catalogJSON is a catalog's own file: where its apps list is and which
 // mirrors serve its containers. Without an apps list it is an empty
 // catalog; without mirrors its containers come only from a share (--dir).
-// Other keys are ignored.
+// With init (schemaVersion 2) it is a module catalog: its entries are host
+// modules, set up by sourcing init. Other keys are ignored.
 type catalogJSON struct {
 	SchemaVersion int      `json:"schemaVersion"`
 	Title         string   `json:"title"`
 	Description   string   `json:"description"`
 	AppJSONURL    string   `json:"appJsonUrl"`
 	DownloadURLs  []string `json:"downloadUrls"`
+	Init          string   `json:"init"`
 }
 
 // parseCatalogJSON returns the catalog JSON in data, checked.
@@ -31,10 +34,23 @@ func parseCatalogJSON(data []byte) (catalogJSON, error) {
 		return catalogJSON{}, err
 	}
 	switch {
-	case c.SchemaVersion > 1:
+	case c.SchemaVersion > 2:
 		return catalogJSON{}, fmt.Errorf("schemaVersion %d needs a newer sciget", c.SchemaVersion)
-	case c.SchemaVersion != 1:
-		return catalogJSON{}, errors.New("schemaVersion must be 1")
+	case c.SchemaVersion != 1 && c.SchemaVersion != 2:
+		return catalogJSON{}, errors.New("schemaVersion must be 1 or 2")
+	case c.SchemaVersion == 1 && c.Init != "":
+		return catalogJSON{}, errors.New("init needs schemaVersion 2")
+	case c.SchemaVersion == 2 && c.Init == "":
+		return catalogJSON{}, errors.New("schemaVersion 2 needs init")
+	case c.SchemaVersion == 2 && c.AppJSONURL == "":
+		return catalogJSON{}, errors.New("a module catalog needs appJsonUrl")
+	case c.SchemaVersion == 2 && len(c.DownloadURLs) > 0:
+		return catalogJSON{}, errors.New("a module catalog has no downloadUrls")
+	}
+	if c.Init != "" {
+		if err := checkHostPath(c.Init); err != nil {
+			return catalogJSON{}, fmt.Errorf("init %q %w", printable(c.Init), err)
+		}
 	}
 	for _, u := range c.DownloadURLs {
 		if err := checkDownloadURL(u); err != nil {
@@ -138,4 +154,19 @@ func onceReader(client *http.Client, maxSize int64) func(link string) ([]byte, s
 		}
 		return r.data, r.base, r.err
 	}
+}
+
+// checkHostPath checks p is a path on a Linux host: absolute, clean (so no
+// ".." element) and printable. It uses package path, not filepath, so a
+// catalog reads the same on any OS.
+func checkHostPath(p string) error {
+	switch {
+	case !strings.HasPrefix(p, "/"):
+		return errors.New("must be an absolute path")
+	case path.Clean(p) != p:
+		return errors.New("must be a clean path, without \"..\", \".\" or a trailing \"/\"")
+	case printable(p) != p:
+		return errors.New("has a control character")
+	}
+	return nil
 }

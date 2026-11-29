@@ -93,7 +93,7 @@ func writeContainers(w io.Writer, containers []container, terminal bool) error {
 
 // completeNames suggests container names in two stages: without a "/", tool
 // names ending in "/"; with one, that tool's names, each described by its
-// build date. Shadowed containers are never suggested, and hidden ones only
+// build date, or a module entry by its description. Shadowed containers are never suggested, and hidden ones only
 // if all is set.
 func completeNames(containers []container, toComplete string, all bool) ([]string, cobra.ShellCompDirective) {
 	tool, _, hasSlash := strings.Cut(toComplete, "/")
@@ -109,7 +109,14 @@ func completeNames(containers []container, toComplete string, all bool) ([]strin
 				suggestions = append(suggestions, c.tool+"/")
 			}
 		case hasSlash && c.tool == tool && strings.HasPrefix(c.name(), toComplete):
-			suggestions = append(suggestions, c.name()+"\tbuilt "+c.buildDate)
+			description := "built " + c.buildDate
+			if c.buildDate == "" {
+				description = c.description
+			}
+			if description != "" {
+				description = "\t" + description
+			}
+			suggestions = append(suggestions, c.name()+description)
 		}
 	}
 	if !hasSlash {

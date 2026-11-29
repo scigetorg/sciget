@@ -503,7 +503,7 @@ func TestExecApptainer(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := execApptainer(tt.path, []string{"apptainer"}, nil)
-			if !errors.Is(err, fs.ErrNotExist) || !strings.HasPrefix(err.Error(), "running apptainer: ") {
+			if !errors.Is(err, fs.ErrNotExist) || !strings.HasPrefix(err.Error(), "running missing: ") {
 				t.Errorf("error = %v, want wrapped missing executable", err)
 			}
 		})

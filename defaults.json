@@ -89,5 +89,6 @@
   "update_url": "https://github.com/scigetorg/sciget/releases/latest",
   "warn_missing_checksum": false,
   "auto_pull": false,
-  "parallel_pulls": 3
+  "parallel_pulls": 3,
+  "lmod_init_roots": ["/cvmfs/software.eessi.io"]
 }

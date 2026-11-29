@@ -8,9 +8,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// containerInfo holds the display values for one container.
+// containerInfo holds the display values for one container, or for a
+// module catalog's entry when module is set.
 type containerInfo struct {
 	name, catalog, build, categories, licence, doi, gui, location string
+
+	module                                bool
+	description, modules, init, load, run string
 }
 
 // readContainerInfo returns a winner's metadata and local location, from
@@ -42,6 +46,9 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 	if info.categories == "" {
 		info.categories = "(none)"
 	}
+	if len(c.modules) > 0 {
+		return moduleEntryInfo(info, c), nil
+	}
 	if info.licence == "" {
 		info.licence = "(not stated)"
 	}
@@ -70,6 +77,23 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 	return info, nil
 }
 
+// moduleEntryInfo fills info's module fields from c, a module catalog's entry.
+func moduleEntryInfo(info containerInfo, c container) containerInfo {
+	info.module = true
+	info.description = c.description
+	if info.description == "" {
+		info.description = "(none)"
+	}
+	info.modules = strings.Join(c.modules, " ")
+	info.init = c.init
+	if note := initNote(c.init); note != "" {
+		info.init += " (" + note + ")"
+	}
+	info.load = shellJoin([]string{"source", c.init}) + " && " + shellJoin(append([]string{"module", "load"}, c.modules...))
+	info.run = shellJoin([]string{"sciget", "exec", "--catalog", c.catalog, c.name()}) + " <command>"
+	return info
+}
+
 func newInfoCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "info <tool/version>",
@@ -83,6 +107,14 @@ func newInfoCommand() *cobra.Command {
 			}
 			info, err := readContainerInfo(catalogName, args[0])
 			if err != nil {
+				return err
+			}
+			if info.module {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(),
+					"%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n",
+					"Name:", info.name, "Catalog:", info.catalog, "Description:", info.description,
+					"Categories:", info.categories, "Modules:", info.modules, "Init:", info.init,
+					"Load:", info.load, "Run:", info.run)
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(),

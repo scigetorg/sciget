@@ -756,6 +756,9 @@ func (m *model) lookUpLocation() tea.Cmd {
 
 // moduleText describes c's module: how to load it, or why it has none.
 func moduleText(cfg config, c container) string {
+	if len(c.modules) > 0 {
+		return shellJoin([]string{"source", c.init}) + " && " + shellJoin(append([]string{"module", "load"}, c.modules...))
+	}
 	loc, locErr := locate(cfg, c)
 	// As install: a share that is also the caller's container_dir is theirs.
 	if locErr == nil && loc.share != "" {
@@ -793,6 +796,16 @@ func moduleText(cfg config, c container) string {
 // locationText describes where c is: on this machine, missing (and why, if
 // its share is not mounted), or why it could not be checked.
 func locationText(cfg config, c container) string {
+	if len(c.modules) > 0 {
+		roots, err := cfg.getList("lmod_init_roots")
+		if err == nil && !slices.ContainsFunc(roots, func(root string) bool { return underRoot(c.init, root) }) {
+			return "Can't run: init is not under lmod_init_roots"
+		}
+		if note := initNote(c.init); note != "" {
+			return "Init script " + note + ": " + c.init
+		}
+		return onHere + " (init script found)"
+	}
 	loc, err := locate(cfg, c)
 	var missing notOnMachineError
 	switch {
