@@ -104,9 +104,11 @@ sciget refresh
 sciget exec --catalog eessi-2025-06 gromacs/2025.2 gmx --version
 ```
 
-`--append` puts the stack after your container catalogs, so a container
-keeps its name when the stack also lists it; without it, the stack's entry
-wins and `--catalog` picks the container. A description is shown on one line.
+When two catalogs list the same name, the first in order provides it,
+container or module, for every command and launcher; `--catalog` picks
+another. `--append` puts the stack after your container catalogs, so a
+container keeps its name when the stack also lists it. A description is
+shown on one line.
 
 `sciget exec` sources `init` in bash, purges any loaded modules, loads the
 entry's modules and runs the command on the host, not in a container;

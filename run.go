@@ -430,12 +430,6 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 				return err
 			}
 			if len(c.modules) > 0 {
-				if cmd.Parent().Name() == "apptainer" {
-					// Module wrappers call this verb for a container; never
-					// run a host module in its place.
-					return fmt.Errorf("%s in catalog %s is a module, not a container; run: %s", c.name(), c.catalog,
-						shellJoin(append([]string{"sciget", verb, "--catalog", c.catalog, c.name()}, args[1:]...)))
-				}
 				return runModule(cfg, cmd.OutOrStdout(), c, args[1:], dryRun)
 			}
 			loc, err := locate(cfg, c)
