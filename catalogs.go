@@ -242,8 +242,8 @@ func parseCatalogList(data []byte) ([]catalog, error) {
 		if e.Use == nil {
 			return nil, fmt.Errorf("catalog %q has no \"use\"", e.Name)
 		}
-		if findCatalog(catalogs, e.Name) >= 0 {
-			return nil, fmt.Errorf("catalog %q is listed twice", e.Name)
+		if slices.ContainsFunc(catalogs, func(c catalog) bool { return strings.EqualFold(c.Name, e.Name) }) {
+			return nil, fmt.Errorf("catalog %q is listed twice, perhaps in another case", e.Name)
 		}
 		if e.Dir != "" {
 			if err := checkAbsolute(e.Dir); err != nil {
@@ -333,12 +333,17 @@ func writeCatalogTable(w io.Writer, catalogs []catalog, terminal bool) error {
 	return writeTable(w, terminal, "NAME\tORDER\tSOURCE\tURL\tDIR\n", rows.String())
 }
 
-// checkCatalogName checks a catalog name. As helm repo add does, it allows
-// any name without "/"; it also refuses what the name's folders cannot hold:
-// "." and "..", ":" (MODULEPATH's separator) and control characters.
+// checkCatalogName checks a catalog name. Almost any text will do; it
+// refuses only what the name's folders, PATH, MODULEPATH, flags and
+// listings cannot hold.
 func checkCatalogName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/:") || printable(name) != name {
-		return errors.New(`must not be empty, "." or "..", or have "/", ":" or a control character`)
+	switch {
+	case name == "" || strings.TrimSpace(name) != name:
+		return errors.New("must not be empty, or start or end with a space")
+	case strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-"):
+		return errors.New(`must not start with "." or "-"`)
+	case unsafeLayoutValue(name) || strings.ContainsAny(name, `/\:`) || printable(name) != name:
+		return errors.New(`must not have "/", "\", "..", ":" or a control character`)
 	}
 	return nil
 }

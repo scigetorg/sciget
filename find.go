@@ -42,7 +42,7 @@ func newFindCommand() *cobra.Command {
 			return completeNames(containers, toComplete, all)
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "include hidden containers")
+	cmd.Flags().BoolVar(&all, "all", false, "include hidden containers and other machines' builds")
 	addCatalogFlag(cmd)
 	return cmd
 }

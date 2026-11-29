@@ -71,6 +71,10 @@ keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 `sciget catalog add <name> <url>` adds one catalog per key, named
 `<name>-<key>`. Running it again adds only keys new to the file.
 
+A catalog name can be almost any text: it must not start with "." or "-",
+start or end with a space, or have "/", "\\", "..", ":" or a control
+character, and two names may not differ only in case.
+
 ## Module catalogs
 
 A module catalog lists host modules from a module stack, such as
@@ -128,9 +132,9 @@ not through a domains file, and have no share (`--dir`).
 A build for another CPU is hidden from `find`, completion and the
 interface (`find --all` shows it). An entry's `architecture` field says
 which CPU it is for (`x86_64`, `amd64`, `x64`, `aarch64` or `arm64`).
-Without one, sciget reads an arch word set off by a space or `_-.+` in the
-tool or entry name, such as `ants_arm64`; `sciget config set
-arch_from_names false` turns that off. An entry with neither runs anywhere.
+Without one, sciget reads an arch word set off by anything but a letter or
+digit in the tool, entry or image name, such as `ants_arm64`; `sciget config set
+arch_from_names false` turns that off. An entry with neither is shown on every machine.
 
 ## Commands
 

@@ -108,11 +108,7 @@ func readContainers(catalogName string) ([]container, error) {
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
-		parse := func(data []byte) ([]container, error) { return parseCatalog(data, archFromNames) }
-		if cj.Init != "" {
-			parse = parseModuleCatalog
-		}
-		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), parse)
+		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), cj.Init != "", archFromNames)
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
@@ -183,9 +179,10 @@ func (e *notDownloadedError) Error() string {
 	return fmt.Sprintf("no catalog at %s; run 'sciget refresh'", e.path)
 }
 
-// loadCatalog reads apps.json at path and returns the containers parse
-// finds in it.
-func loadCatalog(path string, parse func([]byte) ([]container, error)) ([]container, error) {
+// loadCatalog reads apps.json at path, a module catalog's when modules is
+// set, and returns its containers, sorted by tool and then by version.
+// archFromNames is parseCatalog's.
+func loadCatalog(path string, modules, archFromNames bool) ([]container, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &notDownloadedError{path: path}
@@ -193,7 +190,12 @@ func loadCatalog(path string, parse func([]byte) ([]container, error)) ([]contai
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog: %w", err)
 	}
-	containers, err := parse(data)
+	var containers []container
+	if modules {
+		containers, err = parseModuleCatalog(data)
+	} else {
+		containers, err = parseCatalog(data, archFromNames)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
 	}
@@ -218,9 +220,10 @@ func runsHere(arch string) bool {
 	return false
 }
 
-// archWord matches an architecture word set off by the start or end, a
-// space or one of "_-.+", so "ants_arm64" matches and "eharmonize" does not.
-var archWord = regexp.MustCompile(`(?i)(?:^|[ _.+-])(arm64|aarch64|x86_64|amd64|x64)(?:$|[ _.+-])`)
+// archWord matches an architecture word set off by the start or end or by
+// anything but a letter or digit, so "ants_arm64" matches and "swarm64"
+// does not.
+var archWord = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(arm64|aarch64|x86_64|amd64|x64)(?:$|[^a-z0-9])`)
 
 // archInName returns the first architecture word in s, or "".
 func archInName(s string) string {
@@ -276,7 +279,7 @@ func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
 			case app.BuildDate == "":
 				return nil, fmt.Errorf("catalog entry %q has no build date", key)
 			case unsafeLayoutValue(tool) || unsafeLayoutValue(toolVersion) || unsafeLayoutValue(app.BuildDate):
-				return nil, fmt.Errorf("catalog entry %q has a tool, version or build date with \"/\" or \"..\", or that is \".\"", key)
+				return nil, fmt.Errorf("catalog entry %q has a tool, version or build date with \"/\", \":\" or \"..\", or that is \".\"", key)
 			case app.SHA256 != "" && !sha256Hex.MatchString(app.SHA256):
 				return nil, fmt.Errorf("catalog entry %q has a sha256 that is not 64 lowercase hex digits", key)
 			case app.Size < 0:
@@ -327,7 +330,7 @@ func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
 			}
 			arch := app.Architecture
 			if arch == "" && archFromNames {
-				arch = archInName(tool + " " + key)
+				arch = archInName(tool + " " + key + " " + image)
 			}
 			if (app.ShowInApplist == nil || *app.ShowInApplist) && runsHere(arch) {
 				c.hidden = false
@@ -420,7 +423,7 @@ func lookupContainer(containers []container, name, catalogName string) (containe
 	if catalogName != "" {
 		find = []string{"sciget", "find", "--catalog", catalogName, tool}
 	}
-	return container{}, fmt.Errorf("no container named %q; run '%s' to list versions, or 'sciget refresh' to update the catalogs", name, shellJoin(find))
+	return container{}, fmt.Errorf("no container named %q; to list versions, run: %s; to update the catalogs, run: sciget refresh", name, shellJoin(find))
 }
 
 // printable returns s fit to draw: whole terminal escape sequences, control

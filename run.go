@@ -41,10 +41,11 @@ func (e notOnMachineError) Error() string {
 		", or let sciget download when needed: sciget config set auto_pull true"
 }
 
-// unsafeLayoutValue reports whether v cannot fill a layout: it is empty, or
-// could name another directory or vanish from a path (".").
+// unsafeLayoutValue reports whether v cannot fill a layout: it is empty,
+// could name another directory or vanish from a path ("."), or would split
+// a PATH entry (":").
 func unsafeLayoutValue(v string) bool {
-	return v == "" || v == "." || strings.Contains(v, "..") || strings.ContainsAny(v, "/\x00"+string(filepath.Separator))
+	return v == "" || v == "." || strings.Contains(v, "..") || strings.ContainsAny(v, "/:\x00"+string(filepath.Separator))
 }
 
 // layoutPath fills a validated layout with safe container values.

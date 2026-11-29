@@ -148,11 +148,13 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		if apps, _, err = read(appsLink); err != nil {
 			return false, false, err
 		}
-		parse := func(data []byte) ([]container, error) { return parseCatalog(data, false) }
+		var containers []container
 		if cj.Init != "" {
-			parse = parseModuleCatalog
+			containers, err = parseModuleCatalog(apps)
+		} else {
+			// The architecture does not matter for checking.
+			containers, err = parseCatalog(apps, false)
 		}
-		containers, err := parse(apps)
 		if err == nil && len(containers) == 0 {
 			err = errors.New("no containers")
 		}

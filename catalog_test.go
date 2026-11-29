@@ -80,13 +80,15 @@ func TestLoadCatalog(t *testing.T) {
 		{name: "escape in exec", json: `{"fsl": {"apps": {"GUI-fsl 1": {"version": "1", "exec": "x\u001b[2J"}}}}`,
 			wantErr: "has a control character"},
 		{name: "slash in a tool", json: `{"a/b": {"apps": {"a/b 1": {"version": "1"}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "dots in a version", json: `{"fsl": {"apps": {"fsl ..": {"version": "1"}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "dot as a version", json: `{"fsl": {"apps": {"fsl .": {"version": "1"}}}}`,
 			wantErr: `or that is "."`},
+		{name: "colon in a version", json: `{"fsl": {"apps": {"fsl 1.0:bin": {"version": "1"}}}}`,
+			wantErr: `with "/", ":" or ".."`},
 		{name: "path as a build date", json: `{"fsl": {"apps": {"fsl 1": {"version": "../.."}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "empty apptainer args element", json: `{"fsl":{"apps":{"fsl 1":{"version":"1","apptainer_args":[""]}}}}`,
 			wantErr: `apptainer_args element ""`},
 		{name: "apptainer args: a word after an option without a value", json: `{"fsl":{"apps":{"fsl 1":{"version":"1","apptainer_args":["--nv","/other.sif"]}}}}`,
@@ -150,15 +152,39 @@ func TestLoadCatalog(t *testing.T) {
 		{name: "arch word in the key", arch: "amd64", archFromNames: true,
 			json: `{"fsl": {"apps": {"fsl 6.0.3-AArch64": {"version": "1"}}}}`,
 			want: []string{"fsl/6.0.3-AArch64 fsl_6.0.3-AArch64_1 [] hidden"}},
-		{name: "x64 word names amd64", arch: "arm64", archFromNames: true,
+		{name: "x64 word hidden on arm64", arch: "arm64", archFromNames: true,
 			json: `{"demo.x64": {"apps": {"demo.x64 1.0": {"version": "1"}}}}`,
 			want: []string{"demo.x64/1.0 demo.x64_1.0_1 [] hidden"}},
-		{name: "x86_64 word", arch: "amd64", archFromNames: true,
+		{name: "x64 word shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo.x64": {"apps": {"demo.x64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo.x64/1.0 demo.x64_1.0_1 []"}},
+		{name: "x86_64 word hidden on arm64", arch: "arm64", archFromNames: true,
 			json: `{"demo_x86_64": {"apps": {"demo_x86_64 1.0": {"version": "1"}}}}`,
-			want: []string{"demo_x86_64/1.0 demo_x86_64_1.0_1 []"}},
+			want: []string{"demo_x86_64/1.0 demo_x86_64_1.0_1 [] hidden"}},
+		{name: "amd64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo-amd64": {"apps": {"demo-amd64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-amd64/1.0 demo-amd64_1.0_1 [] hidden"}},
+		{name: "amd64 word shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo-amd64": {"apps": {"demo-amd64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-amd64/1.0 demo-amd64_1.0_1 []"}},
 		{name: "arch letters inside a word are no arch word", arch: "amd64", archFromNames: true,
-			json: `{"swarm64": {"apps": {"swarm64 1.0": {"version": "1"}}}, "xamd64": {"apps": {"xamd64 1.0": {"version": "1"}}}}`,
-			want: []string{"swarm64/1.0 swarm64_1.0_1 []", "xamd64/1.0 xamd64_1.0_1 []"}},
+			json: `{"swarm64": {"apps": {"swarm64 1.0": {"version": "1"}}}, "demo_arm64v8": {"apps": {"demo_arm64v8 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_arm64v8/1.0 demo_arm64v8_1.0_1 []", "swarm64/1.0 swarm64_1.0_1 []"}},
+		{name: "amd64 letters inside a word are no arch word", arch: "arm64", archFromNames: true,
+			json: `{"xamd64": {"apps": {"xamd64 1.0": {"version": "1"}}}}`,
+			want: []string{"xamd64/1.0 xamd64_1.0_1 []"}},
+		{name: "arch word in the image only", arch: "amd64", archFromNames: true,
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "image": "fsl_6.0.3_arm64"}}}}`,
+			want: []string{"fsl/6.0.3_arm64 fsl_6.0.3_arm64_1 [] hidden"}},
+		{name: "arch word set off by other punctuation", arch: "amd64", archFromNames: true,
+			json: `{"demo@arm64": {"apps": {"demo@arm64 (aarch64)": {"version": "1", "image": "demo@arm64_1.0"}}}}`,
+			want: []string{"demo@arm64/1.0 demo@arm64_1.0_1 [] hidden"}},
+		{name: "arch word in the tool only", arch: "amd64", archFromNames: true,
+			json: `{"ants_arm64": {"apps": {"ants 2.6.5": {"version": "1"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 [] hidden"}},
+		{name: "arch word as the key's last word, without the field", arch: "amd64", archFromNames: true,
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "1", "image": "amico_2.1.0_arm64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_1 [] hidden"}},
 		{name: "architecture field wins over the name", arch: "amd64", archFromNames: true,
 			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1", "architecture": "x86_64"}}}}`,
 			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 []"}},
@@ -210,7 +236,7 @@ func TestLoadCatalog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			containers, err := loadCatalog(path, func(data []byte) ([]container, error) { return parseCatalog(data, tt.archFromNames) })
+			containers, err := loadCatalog(path, false, tt.archFromNames)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
@@ -402,10 +428,10 @@ func TestLookupContainer(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "first wins", query: "fsl/6.0.3", wantCatalog: "neuro"},
-		{name: "unknown version", query: "fsl/9", wantErr: "no container named \"fsl/9\"; run 'sciget find fsl'"},
-		{name: "unknown tool", query: "spm", wantErr: "no container named \"spm\"; run 'sciget find spm'"},
+		{name: "unknown version", query: "fsl/9", wantErr: "no container named \"fsl/9\"; to list versions, run: sciget find fsl;"},
+		{name: "unknown tool", query: "spm", wantErr: "no container named \"spm\"; to list versions, run: sciget find spm;"},
 		{name: "hint names the catalog given", query: "fsl/9", catalogName: "extra",
-			wantErr: "no container named \"fsl/9\"; run 'sciget find --catalog extra fsl'"},
+			wantErr: "no container named \"fsl/9\"; to list versions, run: sciget find --catalog extra fsl;"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := lookupContainer(testContainers, tt.query, tt.catalogName)

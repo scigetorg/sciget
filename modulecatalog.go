@@ -52,7 +52,7 @@ func parseModuleCatalog(data []byte) ([]container, error) {
 		}
 		switch {
 		case unsafeLayoutValue(e.Name) || unsafeLayoutValue(e.Version):
-			return nil, fmt.Errorf("module entry %q needs a name and a version without \"/\" or \"..\"", c.name())
+			return nil, fmt.Errorf("module entry %q needs a name and a version without \"/\", \":\" or \"..\"", c.name())
 		case seen[c.name()]:
 			return nil, fmt.Errorf("catalog lists %s twice", c.name())
 		case len(e.Modules) == 0:
@@ -161,9 +161,13 @@ func initProblem(cfg config, path string) string {
 }
 
 // loadLine returns the shell line that loads c's modules, as a user would
-// type it.
+// type it: one load per module, as the run does.
 func loadLine(c container) string {
-	return shellJoin([]string{"source", c.init}) + " && " + shellJoin(append([]string{"module", "load"}, c.modules...))
+	line := shellJoin([]string{"source", c.init})
+	for _, m := range c.modules {
+		line += " && " + shellJoin([]string{"module", "load", m})
+	}
+	return line
 }
 
 // underRoot reports whether p is root or inside it, comparing whole path

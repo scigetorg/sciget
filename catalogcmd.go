@@ -209,6 +209,13 @@ func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
 
 	var added, same, oldDirs []string
 	for _, c := range catalogs {
+		// Names that differ only in case would share folders on some
+		// filesystems.
+		for _, other := range slices.Concat(f.catalogs, f.layers.system) {
+			if other.Name != c.Name && strings.EqualFold(other.Name, c.Name) {
+				return fmt.Errorf("catalog %q differs from %q only in case; choose another name", c.Name, other.Name)
+			}
+		}
 		if s, ok := f.systemCatalog(c.Name); ok {
 			if sameSettings(s, c) {
 				same = append(same, c.Name)

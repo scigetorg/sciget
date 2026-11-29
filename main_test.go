@@ -118,6 +118,8 @@ func TestRun(t *testing.T) {
 	const noneInUse = "sciget: no catalogs in use; run 'sciget catalog use <name>'\n"
 	neuroimaging := []testCatalog{{name: "neuroimaging", apps: fslCatalog}}
 	const fslStored = "fsl_6.0.3_20200905/fsl_6.0.3_20200905.simg"
+	const gromacsCatalog = `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`
+	const gromacsStored = "gromacs_2025.2_20250101/gromacs_2025.2_20250101.simg"
 	const moduleApps = `[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics", "categories": ["chemistry"],
 		"modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]`
 	const fuseCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--bind", "/dev/fuse"]}}}}`
@@ -262,7 +264,7 @@ func TestRun(t *testing.T) {
 		{name: "find no match joins words", args: []string{"find", "spm", "12"}, catalogs: neuroimaging,
 			wantStderr: "No containers match \"spm 12\".\n"},
 		{name: "info unknown", args: []string{"info", "fsl/9"}, catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "info", args: []string{"info", "fsl/6.0.3"}, catalogs: neuroimaging,
 			wantStdout: "Name:        fsl/6.0.3\nCatalog:     neuroimaging\nBuild:       20200905 (fsl_6.0.3_20200905)\nCategories:  image registration\nLicence:     (not stated)\nDOI:         (none)\nGUI:         yes\nLocation:    not on this machine\n"},
 		{name: "info missing argument", args: []string{"info"}, wantCode: 2,
@@ -310,10 +312,10 @@ func TestRun(t *testing.T) {
 			wantStderr: "sciget: cannot pass DISPLAY to the container: its value contains \",\"\n"},
 		{name: "apptainer exec unknown name", args: []string{"apptainer", "exec", "fsl/9", "bet"},
 			catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "apptainer shell unknown name", args: []string{"apptainer", "shell", "fsl/9"},
 			catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "apptainer unknown verb", args: []string{"apptainer", "exex", "fsl/6.0.3", "bet"}, wantCode: 2,
 			wantStderr: "sciget: unknown command \"exex\" for \"sciget apptainer\"" + usageHint},
 		{name: "apptainer alone shows help", args: []string{"apptainer"}, wantStdoutHas: "Run containers with Apptainer"},
@@ -361,7 +363,7 @@ func TestRun(t *testing.T) {
 			wantStderr: "sciget: fsl/6.0.3 is not on this machine; to download it, run: sciget pull --catalog mylab fsl/6.0.3, or let sciget download when needed: sciget config set auto_pull true\n"},
 		{name: "exec --catalog unknown name names the catalog", args: []string{"exec", "--catalog", "neuroimaging", "fsl/9", "bet"},
 			catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find --catalog neuroimaging fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find --catalog neuroimaging fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "--catalog completes the catalogs in use", args: []string{"__complete", "exec", "--catalog", ""},
 			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog}, {name: "off", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}},
 			wantStdout: "mylab\nneuroimaging\n:4\n", wantStderrHas: "Completion ended with directive"},
@@ -412,7 +414,7 @@ func TestRun(t *testing.T) {
 			config:   `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
 			wantStdout: "Name:        gromacs/2025.2\nCatalog:     eessi\nDescription: Molecular dynamics\nCategories:  chemistry\n" +
 				"Modules:     EESSI/2025.06 GROMACS/2025.2-foss-2025a\nInit:        <cwd>/main_test.go\n" +
-				"Load:        source <cwd>/main_test.go && module load EESSI/2025.06 GROMACS/2025.2-foss-2025a\n" +
+				"Load:        source <cwd>/main_test.go && module load EESSI/2025.06 && module load GROMACS/2025.2-foss-2025a\n" +
 				"Run:         sciget exec --catalog eessi gromacs/2025.2 <command>\n"},
 		{name: "exec of a module entry hands over to bash", args: []string{"exec", "--dry-run", "gromacs/2025.2", "gmx", "--version"},
 			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
@@ -429,6 +431,18 @@ func TestRun(t *testing.T) {
 			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
 			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
 			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 EESSI/2025.06 GROMACS/2025.2-foss-2025a -- gmx\n"},
+		{name: "hidden apptainer exec runs the module when its catalog is first",
+			args: []string{"apptainer", "exec", "--dry-run", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: gromacsCatalog}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 "},
+		{name: "hidden apptainer exec runs the container when its catalog is first",
+			args: []string{"apptainer", "exec", "--dry-run", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: gromacsCatalog},
+				{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config: `{"apptainer_path": "/bin/sh"}`, stored: []string{gromacsStored},
+			wantStdoutHas: "gromacs_2025.2_20250101.simg gmx\n", wantStdoutLacks: "--norc"},
 		{name: "hidden apptainer shell runs a module entry", args: []string{"apptainer", "shell", "--dry-run", "gromacs/2025.2"},
 			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
 			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
@@ -574,9 +588,17 @@ func TestRun(t *testing.T) {
 			args:     []string{"catalog", "add", "--force-update", "neuroimaging", mirrorURL},
 			catalogs: neuroimaging, wantCode: 1, wantStderrHas: "sciget: removing catalog cache: ",
 			wantList: []catalog{{Name: "neuroimaging", URL: mirrorURL, Use: true}}},
+		{name: "catalog add a name differing only in case", args: []string{"catalog", "add", "NeuroImaging", mirrorURL},
+			catalogs: neuroimaging, wantCode: 1,
+			wantStderr: "sciget: catalog \"NeuroImaging\" differs from \"neuroimaging\" only in case; choose another name\n",
+			wantList:   []catalog{{Name: "neuroimaging", URL: exampleURL("neuroimaging"), Use: true}}},
+		{name: "a missing name's hint quotes the catalog", args: []string{"info", "--catalog", "My Lab", "fsl/9"},
+			catalogs: []testCatalog{{name: "My Lab", apps: labCatalog}}, wantCode: 1,
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find --catalog 'My Lab' fsl; " +
+				"to update the catalogs, run: sciget refresh\n"},
 		{name: "catalog add a bad name", args: []string{"catalog", "add", "lab:2", exampleURL("mylab")}, wantCode: 2,
-			wantStderr: "sciget: invalid catalog name \"lab:2\": must not be empty, \".\" or \"..\", " +
-				"or have \"/\", \":\" or a control character" + usageHint},
+			wantStderr: "sciget: invalid catalog name \"lab:2\": must not have \"/\", \"\\\", \"..\", \":\" " +
+				"or a control character" + usageHint},
 		{name: "catalog add a missing file", args: []string{"catalog", "add", "mylab", "example.org/apps.json"}, wantCode: 1,
 			wantStderr: "sciget: reading catalog: open " + filepath.Join(cwd, "example.org", "apps.json") + ": no such file or directory\n"},
 		{name: "catalog add another scheme", args: []string{"catalog", "add", "mylab", "ftp://example.org/apps.json"}, wantCode: 2,

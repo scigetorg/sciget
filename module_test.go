@@ -59,6 +59,7 @@ func TestLuaString(t *testing.T) {
 func TestWriteModule(t *testing.T) {
 	tests := []struct {
 		name        string
+		catalog     string // the catalog's name; neuro when empty
 		env         []string
 		wantEnv     string // the setenv lines
 		wantSkipped []string
@@ -79,10 +80,14 @@ func TestWriteModule(t *testing.T) {
 				`setting "SHELL": reserved on the host`, `setting "PS1": reserved on the host`,
 				`setting "PS4": reserved on the host`, `setting "PROMPT_COMMAND": reserved on the host`,
 				`setting "ZDOTDIR": reserved on the host`, `setting "PROMPT": reserved on the host`}},
+		{name: "a catalog name with a space, a quote and $( )", catalog: "My Lab's $(id)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _, store := localCatalog(t)
+			if tt.catalog != "" {
+				c.catalog = tt.catalog
+			}
 			base := filepath.Dir(store)
 			moduleDir := filepath.Join(base, "modules")
 			// The fake sciget prints each argument it gets on its own line.
@@ -100,7 +105,7 @@ func TestWriteModule(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wrappers := filepath.Join(moduleDir, ".wrappers", "neuro", "fsl", "6.0.3", "20200905")
+			wrappers := filepath.Join(moduleDir, ".wrappers", c.catalog, "fsl", "6.0.3", "20200905")
 			// A wrapper left by an earlier run, and another build's folder,
 			// must go.
 			olderDir := filepath.Join(filepath.Dir(wrappers), "20190101")
@@ -126,7 +131,7 @@ func TestWriteModule(t *testing.T) {
 				t.Errorf("skipped = %q, want %q", info.skipped, wantSkipped)
 			}
 
-			got, err := os.ReadFile(filepath.Join(moduleDir, "neuro", "fsl", "6.0.3.lua"))
+			got, err := os.ReadFile(filepath.Join(moduleDir, c.catalog, "fsl", "6.0.3.lua"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,8 +164,20 @@ func TestWriteModule(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "apptainer\nexec\n--catalog\nneuro\n--\nfsl/6.0.3\nbet\na b\n$(id)\n\n"; string(out) != want {
+			if want := "apptainer\nexec\n--catalog\n" + c.catalog + "\n--\nfsl/6.0.3\nbet\na b\n$(id)\n\n"; string(out) != want {
 				t.Errorf("wrapper ran sciget with %q, want %q", out, want)
+			}
+			// The printed module use line names the folder, as a shell reads it.
+			line, err := moduleUseLine(cfg, c.catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err = exec.Command("sh", "-c", `module() { printf '%s\n' "$@"; }; `+line).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "use\n" + filepath.Join(moduleDir, c.catalog) + "\n"; string(out) != want {
+				t.Errorf("%s ran module with %q, want %q", line, out, want)
 			}
 		})
 	}
