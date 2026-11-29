@@ -278,7 +278,7 @@ func TestReadContainers(t *testing.T) {
 			wantErr: `no catalog named "nope"; run 'sciget catalog list'`},
 		{name: "--catalog with no catalogs", catalogName: "nope", wantErr: `no catalog named "nope"`},
 		{name: "--catalog not in use", catalogs: off, apps: map[string]string{"neuro": fsl, "extra": fsl}, catalogName: "extra",
-			wantErr: `catalog "extra" is not in use; run 'sciget catalog use extra'`},
+			wantErr: `catalog "extra" is not in use; run: sciget catalog use extra`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			base := t.TempDir()

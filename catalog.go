@@ -130,8 +130,7 @@ func namedCatalog(name string) (cacheDir string, used []catalog, err error) {
 		return "", nil, fmt.Errorf("no catalog named %q; run 'sciget catalog list'", name)
 	}
 	if !catalogs[i].Use {
-		// Catalog names are checked when added, so need no quoting.
-		return "", nil, fmt.Errorf("catalog %q is not in use; run 'sciget catalog use %s'", name, name)
+		return "", nil, fmt.Errorf("catalog %q is not in use; run: %s", name, shellJoin([]string{"sciget", "catalog", "use", name}))
 	}
 	return cacheDir, catalogs[i : i+1], nil
 }

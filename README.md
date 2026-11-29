@@ -99,9 +99,9 @@ To try it on a machine with EESSI mounted, save the two files above as
 `catalog.json` and `apps.json` in one folder, then, from that folder:
 
 ```sh
-sciget catalog add --append eessi-2025-06 ./catalog.json
+sciget catalog add --append eessi-2025.06 ./catalog.json
 sciget refresh
-sciget exec --catalog eessi-2025-06 gromacs/2025.2 gmx --version
+sciget exec --catalog eessi-2025.06 gromacs/2025.2 gmx --version
 ```
 
 When two catalogs list the same name, the first in order provides it,

@@ -333,16 +333,12 @@ func writeCatalogTable(w io.Writer, catalogs []catalog, terminal bool) error {
 	return writeTable(w, terminal, "NAME\tORDER\tSOURCE\tURL\tDIR\n", rows.String())
 }
 
+// checkCatalogName checks a catalog name. As helm repo add does, it allows
+// any name without "/"; it also refuses what the name's folders cannot hold:
+// "." and "..", ":" (MODULEPATH's separator) and control characters.
 func checkCatalogName(name string) error {
-	valid := name != ""
-	for i, r := range name {
-		letterOrDigit := 'a' <= r && r <= 'z' || '0' <= r && r <= '9'
-		if !letterOrDigit && (i == 0 || r != '-' && r != '_') {
-			valid = false
-		}
-	}
-	if !valid {
-		return errors.New(`must be lowercase letters, digits, "-" and "_", starting with a letter or digit`)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/:") || printable(name) != name {
+		return errors.New(`must not be empty, "." or "..", or have "/", ":" or a control character`)
 	}
 	return nil
 }

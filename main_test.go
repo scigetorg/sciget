@@ -368,7 +368,10 @@ func TestRun(t *testing.T) {
 			wantStdoutHas: "Catalog:     mylab\n", wantStdoutLacks: "also in"},
 		{name: "pull --catalog not in use", args: []string{"pull", "--catalog", "mylab", "fsl/6.0.3"},
 			catalogs: []testCatalog{{name: "mylab", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}}, wantCode: 1,
-			wantStderr: "sciget: catalog \"mylab\" is not in use; run 'sciget catalog use mylab'\n"},
+			wantStderr: "sciget: catalog \"mylab\" is not in use; run: sciget catalog use mylab\n"},
+		{name: "a catalog name with a space is quoted in hints", args: []string{"find", "--catalog", "My Lab"},
+			catalogs: []testCatalog{{name: "My Lab", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}}, wantCode: 1,
+			wantStderr: "sciget: catalog \"My Lab\" is not in use; run: sciget catalog use 'My Lab'\n"},
 		{name: "install --catalog of an unknown catalog", args: []string{"install", "--catalog", "nope", "fsl/6.0.3"},
 			catalogs: neuroimaging, wantCode: 1, wantStderr: "sciget: no catalog named \"nope\"; run 'sciget catalog list'\n"},
 
@@ -561,9 +564,9 @@ func TestRun(t *testing.T) {
 			args:     []string{"catalog", "add", "--force-update", "neuroimaging", mirrorURL},
 			catalogs: neuroimaging, wantCode: 1, wantStderrHas: "sciget: removing catalog cache: ",
 			wantList: []catalog{{Name: "neuroimaging", URL: mirrorURL, Use: true}}},
-		{name: "catalog add a bad name", args: []string{"catalog", "add", "My Lab", exampleURL("mylab")}, wantCode: 2,
-			wantStderr: "sciget: invalid catalog name \"My Lab\": must be lowercase letters, digits, \"-\" and \"_\", " +
-				"starting with a letter or digit" + usageHint},
+		{name: "catalog add a bad name", args: []string{"catalog", "add", "lab:2", exampleURL("mylab")}, wantCode: 2,
+			wantStderr: "sciget: invalid catalog name \"lab:2\": must not be empty, \".\" or \"..\", " +
+				"or have \"/\", \":\" or a control character" + usageHint},
 		{name: "catalog add a missing file", args: []string{"catalog", "add", "mylab", "example.org/apps.json"}, wantCode: 1,
 			wantStderr: "sciget: reading catalog: open " + filepath.Join(cwd, "example.org", "apps.json") + ": no such file or directory\n"},
 		{name: "catalog add another scheme", args: []string{"catalog", "add", "mylab", "ftp://example.org/apps.json"}, wantCode: 2,
