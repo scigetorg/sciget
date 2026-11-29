@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"os/exec"
@@ -14,13 +15,13 @@ func TestParseModuleCatalog(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		json    string
-		want    []string // "name modules" per entry
+		want    []string // "name [modules] description" per entry
 		wantErr string
 	}{
 		{name: "entries, sorted", json: `[
 			{"name": "gromacs", "version": "2025.2", "modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]},
 			{"name": "fsl", "version": "6.0.7", "description": "FSL", "categories": ["imaging"], "modules": ["EESSI/2025.06", "FSL/6.0.7"]}]`,
-			want: []string{"fsl/6.0.7 [EESSI/2025.06 FSL/6.0.7]", "gromacs/2025.2 [EESSI/2025.06 GROMACS/2025.2-foss-2025a]"}},
+			want: []string{"fsl/6.0.7 [EESSI/2025.06 FSL/6.0.7] FSL", "gromacs/2025.2 [EESSI/2025.06 GROMACS/2025.2-foss-2025a]"}},
 		{name: "an empty list", json: `[]`, wantErr: "must be a JSON array of entries"},
 		{name: "null", json: `null`, wantErr: "must be a JSON array of entries"},
 		{name: "an object", json: `{}`, wantErr: "cannot unmarshal object"},
@@ -36,6 +37,8 @@ func TestParseModuleCatalog(t *testing.T) {
 		{name: "a name with a slash", json: `[{"name": "a/b", "version": "1", "modules": ["A/1"]}]`,
 			wantErr: `needs a name and a version without "/" or ".."`},
 		{name: "no version", json: `[{"name": "a", "modules": ["A/1"]}]`, wantErr: `needs a name and a version`},
+		{name: "a description of several lines becomes one", json: `[{"name": "a", "version": "1", "description": "Line one.\n  Line\ttwo.", "modules": ["A/1"]}]`,
+			want: []string{"a/1 [A/1] Line one. Line two."}},
 		{name: "a control character", json: `[{"name": "a", "version": "1", "description": "\u001b[2J", "modules": ["A/1"]}]`,
 			wantErr: "has a control character"},
 	} {
@@ -52,7 +55,7 @@ func TestParseModuleCatalog(t *testing.T) {
 			}
 			var got []string
 			for _, c := range cs {
-				got = append(got, c.name()+" ["+strings.Join(c.modules, " ")+"]")
+				got = append(got, strings.TrimSpace(c.name()+" ["+strings.Join(c.modules, " ")+"] "+c.description))
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("entries = %q, want %q", got, tt.want)
@@ -88,6 +91,7 @@ func TestRunModule(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		init      string // the init script; none when empty
+		tool      string // the entry\'s name; gromacs when empty
 		outside   bool   // the init is not under lmod_init_roots
 		initDir   bool   // init names a folder
 		env       []string
@@ -121,7 +125,9 @@ func TestRunModule(t *testing.T) {
 		{name: "a shell keeps module's helpers when init sets IFS", init: "IFS=:\n" + strings.Replace(fakeInit, "module() {", "helper() { :; }\nmodule() {\n\thelper", 1),
 			stdin: "module is-loaded GROMACS/2025.2 && echo \"ok $SCIGET_ENTRY\"\n", wantHas: "ok gromacs/2025.2"},
 		{name: "a shell ignores an inherited PROMPT_COMMAND", init: fakeInit, env: []string{"PROMPT_COMMAND=echo hijacked"},
-			stdin: "true\n", wantHas: "[gromacs/2025.2]", wantLacks: "hijacked"},
+			stdin: "echo \"ok $SCIGET_ENTRY\"\n", wantHas: "ok gromacs/2025.2", wantLacks: "hijacked"},
+		{name: "a shell prompt never runs the entry's name", init: fakeInit, tool: "$(echo hac)ked",
+			stdin: "true\n", wantLacks: "hacked"},
 		{name: "init without module", init: "true\n", command: []string{"true"}, wantErr: "did not set up the module command"},
 		{name: "purge fails", init: fakeInit, env: []string{"FAIL_PURGE=1"}, command: []string{"true"}, wantErr: "module purge failed"},
 		{name: "load fails", init: fakeInit, env: []string{"FAIL_LOAD=GROMACS/2025.2"}, command: []string{"true"},
@@ -186,7 +192,7 @@ func TestRunModule(t *testing.T) {
 				return cmd.Run()
 			}
 			defer func() { runApptainer = execApptainer }()
-			c := container{tool: "gromacs", version: "2025.2", catalog: "eessi", init: init,
+			c := container{tool: cmp.Or(tt.tool, "gromacs"), version: "2025.2", catalog: "eessi", init: init,
 				modules: []string{"EESSI/2025.06", "GROMACS/2025.2"}}
 			var printed strings.Builder
 			err = runModule(cfg, &printed, c, tt.command, tt.dryRun)
@@ -239,7 +245,7 @@ func TestRunModule(t *testing.T) {
 
 func TestModuleEnv(t *testing.T) {
 	got := moduleEnv([]string{"PATH=/bin", "BASH_ENV=/x", "ENV=/x", "BASH_FUNC_f%%=() { :; }", "SHELLOPTS=x",
-		"BASHOPTS=x", "CDPATH=/x", "LMOD_RC=/site", "EESSI_VERSION=2023.06"})
+		"BASHOPTS=x", "CDPATH=/x", "POSIXLY_CORRECT=1", "LMOD_RC=/site", "EESSI_VERSION=2023.06"})
 	if want := []string{"PATH=/bin", "LMOD_RC=/site", "EESSI_VERSION=2023.06"}; !slices.Equal(got, want) {
 		t.Errorf("env = %q, want %q", got, want)
 	}

@@ -59,10 +59,10 @@ func matchContainers(containers []container, words []string, all bool) []contain
 	return found
 }
 
-// matches reports whether every word appears, ignoring case, in c's name
-// or one of its categories. find and the TUI share it.
+// matches reports whether every word appears, ignoring case, in c's name,
+// one of its categories or its description. find and the TUI share it.
 func matches(c container, words []string) bool {
-	text := strings.ToLower(c.name() + " " + strings.Join(c.categories, " "))
+	text := strings.ToLower(c.name() + " " + strings.Join(c.categories, " ") + " " + c.description)
 	for _, w := range words {
 		if !strings.Contains(text, strings.ToLower(w)) {
 			return false
@@ -93,8 +93,8 @@ func writeContainers(w io.Writer, containers []container, terminal bool) error {
 
 // completeNames suggests container names in two stages: without a "/", tool
 // names ending in "/"; with one, that tool's names, each described by its
-// build date, or a module entry by its description. Shadowed containers are never suggested, and hidden ones only
-// if all is set.
+// build date, or a module entry by its description. Shadowed containers are
+// never suggested, and hidden ones only if all is set.
 func completeNames(containers []container, toComplete string, all bool) ([]string, cobra.ShellCompDirective) {
 	tool, _, hasSlash := strings.Cut(toComplete, "/")
 	var suggestions []string

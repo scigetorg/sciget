@@ -47,7 +47,11 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 		info.categories = "(none)"
 	}
 	if len(c.modules) > 0 {
-		return moduleEntryInfo(info, c), nil
+		cfg, err := readConfig()
+		if err != nil {
+			return containerInfo{}, err
+		}
+		return moduleEntryInfo(cfg, info, c), nil
 	}
 	if info.licence == "" {
 		info.licence = "(not stated)"
@@ -78,7 +82,7 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 }
 
 // moduleEntryInfo fills info's module fields from c, a module catalog's entry.
-func moduleEntryInfo(info containerInfo, c container) containerInfo {
+func moduleEntryInfo(cfg config, info containerInfo, c container) containerInfo {
 	info.module = true
 	info.description = c.description
 	if info.description == "" {
@@ -86,10 +90,10 @@ func moduleEntryInfo(info containerInfo, c container) containerInfo {
 	}
 	info.modules = strings.Join(c.modules, " ")
 	info.init = c.init
-	if note := initNote(c.init); note != "" {
-		info.init += " (" + note + ")"
+	if problem := initProblem(cfg, c.init); problem != "" {
+		info.init += " (" + problem + ")"
 	}
-	info.load = shellJoin([]string{"source", c.init}) + " && " + shellJoin(append([]string{"module", "load"}, c.modules...))
+	info.load = loadLine(c)
 	info.run = shellJoin([]string{"sciget", "exec", "--catalog", c.catalog, c.name()}) + " <command>"
 	return info
 }

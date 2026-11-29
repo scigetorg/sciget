@@ -41,10 +41,12 @@ func parseModuleCatalog(data []byte) ([]container, error) {
 	var cs []container
 	seen := map[string]bool{}
 	for _, e := range entries {
-		c := container{tool: e.Name, version: e.Version, description: e.Description,
+		// Descriptions are often several lines; find and info show one.
+		description := strings.Join(strings.Fields(e.Description), " ")
+		c := container{tool: e.Name, version: e.Version, description: description,
 			categories: e.Categories, modules: e.Modules}
 		// Every string kept is checked here, once, as parseCatalog does.
-		texts := slices.Concat([]string{e.Name, e.Version, e.Description}, e.Categories, e.Modules)
+		texts := slices.Concat([]string{e.Name, e.Version, description}, e.Categories, e.Modules)
 		if slices.ContainsFunc(texts, func(s string) bool { return printable(s) != s }) {
 			return nil, fmt.Errorf("module entry %q has a control character", printable(c.name()))
 		}
@@ -107,16 +109,17 @@ exec "$BASH" --noprofile --norc -i
 // catalog's entry) and runs command, or opens a shell when there is none.
 // With dryRun it prints the command line to w instead.
 func runModule(cfg config, w io.Writer, c container, command []string, dryRun bool) error {
-	roots, err := cfg.getList("lmod_init_roots")
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(roots, func(root string) bool { return underRoot(c.init, root) }) {
-		return fmt.Errorf("init %s of catalog %s is not under lmod_init_roots %q; to trust it, add its folder to that setting",
-			c.init, c.catalog, roots)
-	}
-	if err := checkInit(c.init); err != nil {
-		return err
+	switch problem := initProblem(cfg, c.init); problem {
+	case "":
+	case "not found":
+		return fmt.Errorf("init script not found: %s; nothing to run until it is mounted", c.init)
+	case "not under lmod_init_roots":
+		return fmt.Errorf("init %s of catalog %s is not under lmod_init_roots; to trust it, add its folder to that setting",
+			c.init, c.catalog)
+	case "not a file":
+		return fmt.Errorf("init %s of catalog %s is not a file", c.init, c.catalog)
+	default:
+		return fmt.Errorf("init %s of catalog %s: %s", c.init, c.catalog, problem)
 	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -131,23 +134,16 @@ func runModule(cfg config, w io.Writer, c container, command []string, dryRun bo
 	return runApptainer(bash, argv, moduleEnv(os.Environ()))
 }
 
-// checkInit returns why the init script at path cannot be run, or nil.
-func checkInit(path string) error {
-	info, err := os.Stat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("init script not found: %s; nothing to run until it is mounted", path)
-	case err != nil:
-		return fmt.Errorf("checking init script: %w", err)
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("init %s is not a file", path)
+// initProblem says briefly why the init script at path cannot be run, or
+// "" when it can: runModule, info and the TUI all use it.
+func initProblem(cfg config, path string) string {
+	roots, err := cfg.getList("lmod_init_roots")
+	if err != nil {
+		return err.Error()
 	}
-	return nil
-}
-
-// initNote says briefly why the init script at path cannot be run, or ""
-// when it can, for info and the TUI.
-func initNote(path string) string {
+	if !slices.ContainsFunc(roots, func(root string) bool { return underRoot(path, root) }) {
+		return "not under lmod_init_roots"
+	}
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -160,6 +156,12 @@ func initNote(path string) string {
 	return ""
 }
 
+// loadLine returns the shell line that loads c's modules, as a user would
+// type it.
+func loadLine(c container) string {
+	return shellJoin([]string{"source", c.init}) + " && " + shellJoin(append([]string{"module", "load"}, c.modules...))
+}
+
 // underRoot reports whether p is root or inside it, comparing whole path
 // elements as text; symlinks are not resolved.
 func underRoot(p, root string) bool {
@@ -167,12 +169,12 @@ func underRoot(p, root string) bool {
 }
 
 // moduleEnv returns env without the variables that would run code as bash
-// starts, before the script: BASH_ENV, ENV, exported functions and shell
-// options, and CDPATH.
+// starts, before the script, or change how it parses: BASH_ENV, ENV,
+// exported functions, shell options, CDPATH and POSIXLY_CORRECT.
 func moduleEnv(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH"}, name) ||
+		return slices.Contains([]string{"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH", "POSIXLY_CORRECT"}, name) ||
 			strings.HasPrefix(name, "BASH_FUNC_")
 	})
 }

@@ -411,8 +411,7 @@ func newPullCommand() *cobra.Command {
 
 // lookupContainers returns the winning container for each name, once each,
 // so every name is checked, and refused if it is a module, before anything
-// is downloaded. cmd's --catalog,
-// if given, picks the catalog to look in.
+// is downloaded. cmd's --catalog, if given, picks the catalog to look in.
 func lookupContainers(cmd *cobra.Command, names []string) ([]container, error) {
 	catalogName, err := catalogFlag(cmd)
 	if err != nil {
