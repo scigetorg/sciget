@@ -20,6 +20,7 @@ func TestLoadCatalog(t *testing.T) {
 		apptainerArgs  []string
 		entries        []string // "label:exec" per entry, checked when set
 		published      download
+		arch           string // the host architecture, when set
 		wantErr        string
 	}{
 		{name: "missing file", wantErr: "no catalog at "},
@@ -122,6 +123,26 @@ func TestLoadCatalog(t *testing.T) {
 			json: `{"amico": {"apps": {"amico 2.1.0 arm64":
 				{"version": "20260512", "image": "amico_2.1.0_arm64", "show_in_applist": false}}}}`,
 			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 [] hidden"}},
+		{name: "architecture of another machine hidden", arch: "amd64",
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "aarch64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 [] hidden"}},
+		{name: "architecture of this machine shown", arch: "arm64",
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "AArch64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 []"}},
+		{name: "x86_64 names amd64", arch: "amd64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "x86_64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "Go's name arm64", arch: "arm64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "arm64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "an entry for another machine adds no launcher", arch: "amd64",
+			json: `{"fsl": {"apps": {
+				"fsleyesGUI-fsl 6.0.3": {"version": "1", "exec": "fsleyes"},
+				"armGUI-fsl 6.0.3": {"version": "1", "exec": "arm", "architecture": "aarch64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"fsleyesGUI:fsleyes"}},
+		{name: "unknown architecture hidden, even on that machine", arch: "riscv64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "riscv64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] hidden"}},
 		{name: "visible if any entry is",
 			json: `{"fsl": {"apps": {
 				"fsl 6.0.3": {"version": "1", "show_in_applist": false},
@@ -148,6 +169,11 @@ func TestLoadCatalog(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.arch != "" {
+				old := hostArch
+				hostArch = tt.arch
+				t.Cleanup(func() { hostArch = old })
+			}
 			path := filepath.Join(t.TempDir(), "apps.json")
 			if tt.json != "" {
 				if err := os.WriteFile(path, []byte(tt.json), 0o644); err != nil {

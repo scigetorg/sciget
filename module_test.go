@@ -67,6 +67,18 @@ func TestWriteModule(t *testing.T) {
 			wantEnv: "setenv(\"FSLDIR\", \"/opt/fsl\")\nsetenv(\"MODE\", \"fast\")\n"},
 		{name: "bad name skipped", env: []string{"1X=a", "X-Y=b"},
 			wantSkipped: []string{`setting "1X": not a variable name`, `setting "X-Y": not a variable name`}},
+		{name: "host variables skipped", env: []string{"PATH=/bin", "path=/bin", "PYTHONPATH=/x", "LD_PRELOAD=/x.so", "BASH_ENV=/x",
+			"LMOD_RC=/x", "APPTAINERENV_X=1", "SINGULARITYENV_X=1", "ENV=/x", "HOME=/x", "SHELL=/x", "PS1=$", "PS4=+", "PROMPT_COMMAND=x", "ZDOTDIR=/x", "PROMPT=$",
+			"PSYCHO=ok", "FREESURFER_HOME=/opt/fs", "MYENV=1"},
+			wantEnv: "setenv(\"PSYCHO\", \"ok\")\nsetenv(\"FREESURFER_HOME\", \"/opt/fs\")\nsetenv(\"MYENV\", \"1\")\n",
+			wantSkipped: []string{`setting "PATH": reserved on the host`, `setting "path": reserved on the host`,
+				`setting "PYTHONPATH": reserved on the host`, `setting "LD_PRELOAD": reserved on the host`,
+				`setting "BASH_ENV": reserved on the host`, `setting "LMOD_RC": reserved on the host`,
+				`setting "APPTAINERENV_X": reserved on the host`, `setting "SINGULARITYENV_X": reserved on the host`,
+				`setting "ENV": reserved on the host`, `setting "HOME": reserved on the host`,
+				`setting "SHELL": reserved on the host`, `setting "PS1": reserved on the host`,
+				`setting "PS4": reserved on the host`, `setting "PROMPT_COMMAND": reserved on the host`,
+				`setting "ZDOTDIR": reserved on the host`, `setting "PROMPT": reserved on the host`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -315,36 +315,82 @@ func TestPullOnRun(t *testing.T) {
 }
 
 func TestPullContainerCancel(t *testing.T) {
-	c, _, store := localCatalog(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "1000000")
-		if r.Method == http.MethodGet {
-			w.Write(make([]byte, 1000))
-			w.(http.Flusher).Flush()
-			<-r.Context().Done() // stall until the client gives up
-		}
-	}))
-	defer srv.Close()
-	if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
-		"cache_dir": filepath.Join(filepath.Dir(store), "cache"), "container_dir": store,
-		"apptainer_path": "true",
-	}); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name       string
+		afterCheck bool // cancel once Apptainer has checked the image, not mid-download
+	}{
+		{name: "while downloading"},
+		{name: "after the image check, before the rename", afterCheck: true},
 	}
-	cfg, err := readConfig()
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _, store := localCatalog(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.afterCheck {
+					w.Header().Set("Content-Length", "5")
+					if r.Method == http.MethodGet {
+						w.Write([]byte("image"))
+					}
+					return
+				}
+				w.Header().Set("Content-Length", "1000000")
+				if r.Method == http.MethodGet {
+					w.Write(make([]byte, 1000))
+					w.(http.Flusher).Flush()
+					<-r.Context().Done() // stall until the client gives up
+				}
+			}))
+			defer srv.Close()
+			apptainer := "true"
+			var progress func(string, int64, int64)
+			var pullCtx context.Context = ctx
+			if tt.afterCheck {
+				// The fake Apptainer leaves a marker, and the context reads
+				// as cancelled from then on.
+				checked := filepath.Join(t.TempDir(), "checked")
+				apptainer = filepath.Join(t.TempDir(), "apptainer")
+				if err := os.WriteFile(apptainer, []byte("#!/bin/sh\ntouch "+shellJoin([]string{checked})+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				pullCtx = cancelledAfter{Context: ctx, file: checked}
+			} else {
+				progress = func(string, int64, int64) { cancel() }
+			}
+			if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
+				"cache_dir": filepath.Join(filepath.Dir(store), "cache"), "container_dir": store,
+				"apptainer_path": apptainer,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := readConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mirrors = []string{srv.URL + "/{file}", srv.URL + "/again/{file}"}
+			_, _, err = pullContainer(pullCtx, cfg, c, progress, nil)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if leftovers, _ := filepath.Glob(filepath.Join(store, "*", "*")); len(leftovers) > 0 {
+				t.Errorf("files left: %q", leftovers)
+			}
+		})
 	}
-	c.mirrors = []string{srv.URL + "/{file}", srv.URL + "/again/{file}"}
-	_, _, err = pullContainer(ctx, cfg, c, func(string, int64, int64) { cancel() }, nil)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v, want context.Canceled", err)
+}
+
+// cancelledAfter is a context that reads as cancelled once file exists.
+type cancelledAfter struct {
+	context.Context
+	file string
+}
+
+func (c cancelledAfter) Err() error {
+	if _, err := os.Stat(c.file); err == nil {
+		return context.Canceled
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(store, "*", "*.incomplete")); len(leftovers) > 0 {
-		t.Errorf("leftover files: %q", leftovers)
-	}
+	return nil
 }
 
 func TestPullAll(t *testing.T) {

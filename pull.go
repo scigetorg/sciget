@@ -93,13 +93,17 @@ func pullContainer(ctx context.Context, cfg config, c container, progress func(h
 				err = os.Chmod(tmp, 0o644)
 			}
 			if err == nil {
+				// A cancel after the check must not leave the image in place.
+				err = context.Cause(ctx)
+			}
+			if err == nil {
 				err = os.Rename(tmp, dest)
 			}
 			if err != nil {
 				os.Remove(tmp)
 			}
 		}
-		if ctx.Err() != nil {
+		if err != nil && ctx.Err() != nil {
 			return location{}, false, fmt.Errorf("pulling %s: %w", c.name(), context.Cause(ctx))
 		}
 		if err != nil {

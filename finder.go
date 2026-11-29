@@ -58,7 +58,11 @@ func listCommands(ctx context.Context, cfg config, c container, loc location) (c
 	if err != nil {
 		return commandList{}, fmt.Errorf("listing the commands of %s: %w", c.name(), err)
 	}
-	if err := writeJSONFile(cachePath, list); err != nil {
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err == nil {
+		err = writeFileAtomic(cachePath, string(data)+"\n")
+	}
+	if err != nil {
 		return commandList{}, fmt.Errorf("caching the commands of %s: %w", c.name(), err)
 	}
 	return list, nil

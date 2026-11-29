@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -59,6 +60,7 @@ type catalogTool struct {
 // container's build date, not the software version.
 type catalogApp struct {
 	ApptainerArgs []string `json:"apptainer_args"`
+	Architecture  string   `json:"architecture"`
 	Licences      []string `json:"license"`
 	DOI           string   `json:"doi"`
 	BuildDate     string   `json:"version"`
@@ -152,6 +154,24 @@ func loadCatalog(path string) ([]container, error) {
 		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
 	}
 	return containers, nil
+}
+
+// hostArch is this machine's CPU architecture as Go names it. Tests
+// replace it.
+var hostArch = runtime.GOARCH
+
+// runsHere reports whether an entry built for arch runs on this machine.
+// No arch means any machine; a name it does not know means none.
+func runsHere(arch string) bool {
+	switch strings.ToLower(arch) {
+	case "":
+		return true
+	case "x86_64", "amd64":
+		return hostArch == "amd64"
+	case "aarch64", "arm64":
+		return hostArch == "arm64"
+	}
+	return false
 }
 
 // valueOptions are the apptainer_args options whose next word is their
@@ -248,7 +268,7 @@ func parseCatalog(data []byte) ([]container, error) {
 			if app.Exec != "" {
 				c.graphical = true
 			}
-			if app.ShowInApplist == nil || *app.ShowInApplist {
+			if (app.ShowInApplist == nil || *app.ShowInApplist) && runsHere(app.Architecture) {
 				c.hidden = false
 				if app.Exec != "" {
 					label, _, _ := strings.Cut(key, "-")

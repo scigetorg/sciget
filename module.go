@@ -108,6 +108,10 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 			info.skipped = append(info.skipped, fmt.Sprintf("setting %q: not a variable name", printable(name)))
 			continue
 		}
+		if reservedEnvName(name) {
+			info.skipped = append(info.skipped, fmt.Sprintf("setting %q: reserved on the host", printable(name)))
+			continue
+		}
 		// BASEPATH stands for the container's root, so without it the value
 		// is the path inside the container, which its commands see.
 		value = strings.ReplaceAll(value, "BASEPATH", "")
@@ -118,6 +122,27 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 		return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 	}
 	return info, nil
+}
+
+// reservedEnvName reports whether name is a host variable that a
+// container's settings must not change when its module is loaded: one that
+// decides which programs or libraries run, or how the shell starts.
+func reservedEnvName(name string) bool {
+	// Any case, since zsh ties lowercase path to PATH.
+	name = strings.ToUpper(name)
+	switch name {
+	case "ENV", "HOME", "SHELL", "ZDOTDIR", "PROMPT", "PROMPT_COMMAND", "PS1", "PS2", "PS3", "PS4":
+		return true
+	}
+	if strings.HasSuffix(name, "PATH") {
+		return true
+	}
+	for _, prefix := range []string{"LD_", "BASH_", "LMOD_", "APPTAINER", "SINGULARITY"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // modulePaths returns c's modulefile and its build's wrapper folder in
