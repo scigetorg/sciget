@@ -51,9 +51,9 @@ func newRefreshCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, name := range outdated {
+			for _, c := range outdated {
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Module %s is from an older build; to update it, run: %s\n",
-					printable(name), shellJoin([]string{"sciget", "install", name})); err != nil {
+					printable(c.name()), shellJoin([]string{"sciget", "install", "--catalog", c.catalog, c.name()})); err != nil {
 					return err
 				}
 			}

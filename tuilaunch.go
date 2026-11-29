@@ -79,13 +79,14 @@ func (m *model) launch(i int) tea.Cmd {
 	l := launch{id: m.nextID, name: c.name(), state: "starting", at: time.Now()}
 	if i == 0 {
 		l.action, l.detail = "Terminal", "Starting a shell in "+c.name()+"…"
+		l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
 		m.launches = append([]launch{l}, m.launches...)
-		run := &shellRun{cmd: exec.Command(m.s.self, "apptainer", "shell", "--", c.name()), name: c.name(), check: m.s.launchCheck}
+		run := &shellRun{cmd: exec.Command(l.argv[0], l.argv[1:]...), name: c.name(), check: m.s.launchCheck}
 		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
 	}
 	e := c.entries[i-1]
 	l.action = "Open " + strings.TrimSuffix(e.label, "GUI")
-	l.argv = append([]string{m.s.self, "apptainer", "exec", "--", c.name()}, strings.Fields(e.exec)...)
+	l.argv = append([]string{m.s.self, "exec", "--catalog", c.catalog, "--", c.name()}, strings.Fields(e.exec)...)
 	l.detail = "Starting " + l.action[len("Open "):] + "…"
 	m.launches = append([]launch{l}, m.launches...)
 	display := os.Getenv("DISPLAY")

@@ -73,9 +73,17 @@ type catalogApp struct {
 
 // readContainers returns the containers of every catalog in use, sorted by
 // tool, then version, then catalog order. A container whose name an
-// earlier catalog also has is marked shadowed.
-func readContainers() ([]container, error) {
-	cacheDir, used, err := usedCatalogs()
+// earlier catalog also has is marked shadowed. A catalog name other than ""
+// reads that catalog in use alone, as if it were the only one.
+func readContainers(catalogName string) ([]container, error) {
+	var cacheDir string
+	var used []catalog
+	var err error
+	if catalogName == "" {
+		cacheDir, used, err = usedCatalogs()
+	} else {
+		cacheDir, used, err = namedCatalog(catalogName)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +109,24 @@ func readContainers() ([]container, error) {
 	// A stable sort keeps copies of a name in catalog order.
 	slices.SortStableFunc(all, compareContainers)
 	return all, nil
+}
+
+// namedCatalog returns the catalog in use called name, as the only one in a
+// list, and the cache folder.
+func namedCatalog(name string) (cacheDir string, used []catalog, err error) {
+	cacheDir, catalogs, err := readCatalogs()
+	if err != nil {
+		return "", nil, err
+	}
+	i := findCatalog(catalogs, name)
+	if i < 0 {
+		return "", nil, fmt.Errorf("no catalog named %q; run 'sciget catalog list'", name)
+	}
+	if !catalogs[i].Use {
+		// Catalog names are checked when added, so need no quoting.
+		return "", nil, fmt.Errorf("catalog %q is not in use; run 'sciget catalog use %s'", name, name)
+	}
+	return cacheDir, catalogs[i : i+1], nil
 }
 
 // loadMirrors returns the download URLs in the catalog JSON at path, or
@@ -346,15 +372,20 @@ func compareChunks(x, y string) int {
 
 func isDigit(b byte) bool { return '0' <= b && b <= '9' }
 
-// lookupContainer returns the winning container with this exact name.
-func lookupContainer(containers []container, name string) (container, error) {
+// lookupContainer returns the winning container with this exact name. Its
+// error names catalogName, the --catalog given, in the find it suggests.
+func lookupContainer(containers []container, name, catalogName string) (container, error) {
 	for _, c := range containers {
 		if c.name() == name && !c.shadowed {
 			return c, nil
 		}
 	}
 	tool, _, _ := strings.Cut(name, "/")
-	return container{}, fmt.Errorf("no container named %q; run 'sciget find %s' to list versions, or 'sciget refresh' to update the catalogs", name, tool)
+	find := []string{"sciget", "find", tool}
+	if catalogName != "" {
+		find = []string{"sciget", "find", "--catalog", catalogName, tool}
+	}
+	return container{}, fmt.Errorf("no container named %q; run '%s' to list versions, or 'sciget refresh' to update the catalogs", name, shellJoin(find))
 }
 
 // printable returns s fit to draw: whole terminal escape sequences, control

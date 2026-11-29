@@ -36,7 +36,7 @@ func runTUI(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	containers, err := readContainers()
+	containers, err := readContainers("")
 	m := newModel(s, containers, err, loadState(statePath(s.cacheDir)))
 	if problems, _ := findProblems(s.cfg); len(problems) > 0 {
 		m.notice = &callout{detail: fmt.Sprintf("sciget doctor found %d problem(s), such as a stopped download; run sciget doctor", len(problems))}
@@ -823,7 +823,7 @@ type refreshMsg struct {
 
 func refreshCmd() tea.Msg {
 	results, err := refreshCatalogs()
-	containers, readErr := readContainers()
+	containers, readErr := readContainers("")
 	return refreshMsg{results, err, containers, readErr}
 }
 

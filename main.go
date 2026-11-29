@@ -91,6 +91,8 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newPullCommand())
 	root.AddCommand(newInstallCommand())
 	root.AddCommand(newDoctorCommand())
+	root.AddCommand(newApptainerVerbCommand("exec"))
+	root.AddCommand(newApptainerVerbCommand("shell"))
 	root.AddCommand(newApptainerCommand())
 	root.AddCommand(newUICommand())
 	return root

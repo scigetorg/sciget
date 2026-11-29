@@ -90,7 +90,7 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 		return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 	}
 	for _, name := range names {
-		script := "#!/bin/sh\nexec " + shellJoin([]string{sciget, "apptainer", "exec", "--", c.name(), name}) + ` "$@"` + "\n"
+		script := "#!/bin/sh\nexec " + shellJoin([]string{sciget, "apptainer", "exec", "--catalog", c.catalog, "--", c.name(), name}) + ` "$@"` + "\n"
 		if err := os.WriteFile(filepath.Join(wrapperDir, name), []byte(script), 0o755); err != nil {
 			return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 		}
@@ -152,20 +152,20 @@ func modulePaths(moduleDir string, c container) (file, wrappers string) {
 		filepath.Join(moduleDir, ".wrappers", c.catalog, c.tool, c.version, c.buildDate)
 }
 
-// outdatedModules returns the names of the containers whose module sciget
-// wrote from another build than the catalog's.
-func outdatedModules(cfg config) ([]string, error) {
+// outdatedModules returns the containers, shadowed or not, whose module
+// sciget wrote from another build than the catalog's.
+func outdatedModules(cfg config) ([]container, error) {
 	moduleDir, _, err := cfg.get("module_dir")
 	if err != nil {
 		return nil, err
 	}
-	containers, err := readContainers()
+	containers, err := readContainers("")
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var outdated []container
 	for _, c := range containers {
-		if c.shadowed || slices.ContainsFunc([]string{c.catalog, c.tool, c.version, c.buildDate}, unsafeLayoutValue) {
+		if slices.ContainsFunc([]string{c.catalog, c.tool, c.version, c.buildDate}, unsafeLayoutValue) {
 			continue
 		}
 		file, wrappers := modulePaths(moduleDir, c)
@@ -173,10 +173,10 @@ func outdatedModules(cfg config) ([]string, error) {
 			continue
 		}
 		if _, err := os.Stat(wrappers); err != nil {
-			names = append(names, c.name())
+			outdated = append(outdated, c)
 		}
 	}
-	return names, nil
+	return outdated, nil
 }
 
 // writeFileAtomic writes content to a temporary file beside path and renames

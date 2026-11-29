@@ -67,10 +67,22 @@ func TestLaunch(t *testing.T) {
 			t.Errorf("command %v, launch %+v", cmd != nil, m.launches[0])
 		}
 	})
+	t.Run("an app launch names its catalog", func(t *testing.T) {
+		t.Setenv("DISPLAY", ":0")
+		m := launchModel(t)
+		m.launch(1)
+		want := []string{"/sciget", "exec", "--catalog", "neuro", "--", "itksnap/4.4.0", "itksnap"}
+		if !slices.Equal(m.launches[0].argv, want) {
+			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
+		}
+	})
 	t.Run("the terminal runs the shell", func(t *testing.T) {
 		m := launchModel(t)
 		if cmd := m.launch(0); cmd == nil || m.launches[0].action != "Terminal" || m.launches[0].state != "starting" {
 			t.Errorf("command %v, launch %+v", cmd != nil, m.launches[0])
+		}
+		if want := []string{"/sciget", "shell", "--catalog", "neuro", "--", "itksnap/4.4.0"}; !slices.Equal(m.launches[0].argv, want) {
+			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
 		}
 	})
 }

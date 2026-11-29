@@ -244,20 +244,41 @@ func TestLoadCatalog(t *testing.T) {
 
 func TestReadContainers(t *testing.T) {
 	use := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}}
+	two := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}, {Name: "extra", URL: exampleURL("extra"), Use: true}}
+	off := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}, {Name: "extra", URL: exampleURL("extra")}}
+	const fsl = `{"fsl": {"apps": {"fsl 1": {"version": "1"}}}}`
 	for _, tt := range []struct {
-		name     string
-		catalogs []catalog
-		apps     string // the catalog's apps.json; not downloaded when empty
-		wantIs   error
-		wantName string // the catalogError's name
-		missing  bool   // a notDownloadedError
-		want     int
+		name         string
+		catalogs     []catalog
+		apps         map[string]string // apps.json by catalog; a catalog without one is not downloaded
+		catalogName  string            // the --catalog given
+		wantIs       error
+		wantName     string // the catalogError's name
+		missing      bool   // a notDownloadedError
+		wantErr      string
+		want         int
+		wantShadowed int
 	}{
 		{name: "no catalogs", wantIs: errNoCatalogs},
 		{name: "none in use", catalogs: []catalog{{Name: "neuro", URL: exampleURL("neuro")}}, wantIs: errNoneInUse},
 		{name: "not downloaded", catalogs: use, wantName: "neuro", missing: true},
-		{name: "broken", catalogs: use, apps: "{", wantName: "neuro"},
-		{name: "read", catalogs: use, apps: `{"fsl": {"apps": {"fsl 1": {"version": "1"}}}}`, want: 1},
+		{name: "broken", catalogs: use, apps: map[string]string{"neuro": "{"}, wantName: "neuro"},
+		{name: "read", catalogs: use, apps: map[string]string{"neuro": fsl}, want: 1},
+		{name: "a name another catalog has is shadowed", catalogs: two, apps: map[string]string{"neuro": fsl, "extra": fsl},
+			want: 2, wantShadowed: 1},
+		{name: "--catalog reads that catalog alone, nothing shadowed", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": fsl}, catalogName: "extra", want: 1},
+		{name: "--catalog ignores another catalog not downloaded", catalogs: two,
+			apps: map[string]string{"neuro": fsl}, catalogName: "neuro", want: 1},
+		{name: "--catalog ignores another catalog that is broken", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": "{"}, catalogName: "neuro", want: 1},
+		{name: "--catalog of an empty catalog", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": "{}"}, catalogName: "extra"},
+		{name: "--catalog not added", catalogs: use, apps: map[string]string{"neuro": fsl}, catalogName: "nope",
+			wantErr: `no catalog named "nope"; run 'sciget catalog list'`},
+		{name: "--catalog with no catalogs", catalogName: "nope", wantErr: `no catalog named "nope"`},
+		{name: "--catalog not in use", catalogs: off, apps: map[string]string{"neuro": fsl, "extra": fsl}, catalogName: "extra",
+			wantErr: `catalog "extra" is not in use; run 'sciget catalog use extra'`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -273,18 +294,28 @@ func TestReadContainers(t *testing.T) {
 			if err := writeCatalogList(path, tt.catalogs, false); err != nil {
 				t.Fatal(err)
 			}
-			if tt.apps != "" {
-				dir := tt.catalogs[0].dir(cacheDir)
+			for _, cat := range tt.catalogs {
+				apps, ok := tt.apps[cat.Name]
+				if !ok {
+					continue
+				}
+				dir := cat.dir(cacheDir)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(tt.apps), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got, err := readContainers()
+			got, err := readContainers(tt.catalogName)
 			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
 				t.Errorf("error = %v, want %v", err, tt.wantIs)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.HasPrefix(err.Error(), tt.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+			if tt.wantIs == nil && tt.wantErr == "" && tt.wantName == "" && err != nil {
+				t.Fatal(err)
 			}
 			var catErr *catalogError
 			if errors.As(err, &catErr) != (tt.wantName != "") || tt.wantName != "" && catErr.name != tt.wantName {
@@ -296,6 +327,18 @@ func TestReadContainers(t *testing.T) {
 			}
 			if len(got) != tt.want {
 				t.Errorf("read %d containers, want %d", len(got), tt.want)
+			}
+			shadowed := 0
+			for _, c := range got {
+				if c.shadowed {
+					shadowed++
+				}
+				if tt.catalogName != "" && c.catalog != tt.catalogName {
+					t.Errorf("container %s from catalog %q, want %q", c.name(), c.catalog, tt.catalogName)
+				}
+			}
+			if shadowed != tt.wantShadowed {
+				t.Errorf("%d shadowed, want %d", shadowed, tt.wantShadowed)
 			}
 		})
 	}
@@ -329,15 +372,18 @@ func TestLookupContainer(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		query       string
+		catalogName string
 		wantCatalog string
 		wantErr     string
 	}{
 		{name: "first wins", query: "fsl/6.0.3", wantCatalog: "neuro"},
 		{name: "unknown version", query: "fsl/9", wantErr: "no container named \"fsl/9\"; run 'sciget find fsl'"},
 		{name: "unknown tool", query: "spm", wantErr: "no container named \"spm\"; run 'sciget find spm'"},
+		{name: "hint names the catalog given", query: "fsl/9", catalogName: "extra",
+			wantErr: "no container named \"fsl/9\"; run 'sciget find --catalog extra fsl'"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := lookupContainer(testContainers, tt.query)
+			got, err := lookupContainer(testContainers, tt.query, tt.catalogName)
 			if tt.wantErr != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want %q", err, tt.wantErr)

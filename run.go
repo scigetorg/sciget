@@ -26,12 +26,17 @@ type location struct {
 }
 
 // notOnMachineError identifies a known container missing from local storage.
-type notOnMachineError struct{ name string }
+// catalog, when set, is the --catalog given, which the suggested pull repeats.
+type notOnMachineError struct{ name, catalog string }
 
 func (e notOnMachineError) Error() string {
+	pull := []string{"sciget", "pull", e.name}
+	if e.catalog != "" {
+		pull = []string{"sciget", "pull", "--catalog", e.catalog, e.name}
+	}
 	// Quoted, because the name comes from a catalog and the line is
 	// meant to be pasted into a shell.
-	return e.name + " is not on this machine; to download it, run: " + shellJoin([]string{"sciget", "pull", e.name}) +
+	return e.name + " is not on this machine; to download it, run: " + shellJoin(pull) +
 		", or let sciget download when needed: sciget config set auto_pull true"
 }
 
@@ -396,20 +401,26 @@ func newApptainerCommand() *cobra.Command {
 	return cmd
 }
 
-// newApptainerVerbCommand builds an exec or shell command with shared launch checks.
+// newApptainerVerbCommand builds an exec or shell command with shared launch
+// checks: the public "sciget exec|shell" and the hidden "sciget apptainer
+// exec|shell" that scicontainers' launchers call.
 func newApptainerVerbCommand(verb string) *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:               verb + " <tool/version>",
-		Short:             "Open a container shell",
+		Short:             "Open a shell in a container",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			containers, err := readContainers()
+			catalogName, err := catalogFlag(cmd)
 			if err != nil {
 				return err
 			}
-			c, err := lookupContainer(containers, args[0])
+			containers, err := readContainers(catalogName)
+			if err != nil {
+				return err
+			}
+			c, err := lookupContainer(containers, args[0], catalogName)
 			if err != nil {
 				return err
 			}
@@ -423,6 +434,10 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 			if errors.As(err, &missing) && (!dryRun || len(c.mirrors) == 0) {
 				stderr := cmd.ErrOrStderr()
 				loc, err = pullOnRun(cfg, c, os.Stdin, stderr, isTerminal(os.Stdin) && isTerminal(stderr))
+			}
+			if errors.As(err, &missing) {
+				missing.catalog = catalogName
+				return missing
 			}
 			if err != nil {
 				return err
@@ -459,6 +474,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 		}
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the Apptainer command instead of running it")
+	addCatalogFlag(cmd)
 	cmd.Flags().SetInterspersed(false)
 	return cmd
 }
@@ -468,7 +484,11 @@ func completeContainerNames(cmd *cobra.Command, args []string, toComplete string
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	containers, err := readContainers()
+	catalogName, err := catalogFlag(cmd)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveError
+	}
+	containers, err := readContainers(catalogName)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
 	}

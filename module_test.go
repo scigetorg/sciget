@@ -159,7 +159,7 @@ func TestWriteModule(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "apptainer\nexec\n--\nfsl/6.0.3\nbet\na b\n$(id)\n\n"; string(out) != want {
+			if want := "apptainer\nexec\n--catalog\nneuro\n--\nfsl/6.0.3\nbet\na b\n$(id)\n\n"; string(out) != want {
 				t.Errorf("wrapper ran sciget with %q, want %q", out, want)
 			}
 		})
@@ -170,18 +170,21 @@ func TestOutdatedModules(t *testing.T) {
 	tests := []struct {
 		name      string
 		buildDate string // the module's build; no module when empty
+		shadowed  bool   // another catalog, ahead of neuro, also lists fsl/6.0.3
 		want      []string
 	}{
 		{name: "no module"},
 		{name: "module of the catalog's build", buildDate: "20200905"},
-		{name: "module of another build", buildDate: "20190101", want: []string{"fsl/6.0.3"}},
+		{name: "module of another build", buildDate: "20190101", want: []string{"neuro fsl/6.0.3"}},
+		{name: "module of a shadowed container", buildDate: "20190101", shadowed: true, want: []string{"neuro fsl/6.0.3"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _, store := localCatalog(t)
+			c, cat, store := localCatalog(t)
 			base := filepath.Dir(store)
+			cacheDir := filepath.Join(base, "cache")
 			if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
-				"cache_dir": filepath.Join(base, "cache"), "container_dir": store, "module_dir": filepath.Join(base, "modules"),
+				"cache_dir": cacheDir, "container_dir": store, "module_dir": filepath.Join(base, "modules"),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -189,15 +192,36 @@ func TestOutdatedModules(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tt.shadowed {
+				lab := catalog{Name: "lab", URL: exampleURL("lab"), Use: true}
+				path, err := catalogListPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeCatalogList(path, []catalog{lab, cat}, false); err != nil {
+					t.Fatal(err)
+				}
+				dir := lab.dir(cacheDir)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(`{"fsl":{"apps":{"fsl 6.0.3":{"version":"20200905"}}}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tt.buildDate != "" {
 				c.buildDate = tt.buildDate
 				if _, err := writeModule(cfg, c, commandList{Found: []string{"bet"}}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got, err := outdatedModules(cfg)
+			outdated, err := outdatedModules(cfg)
 			if err != nil {
 				t.Fatal(err)
+			}
+			var got []string
+			for _, c := range outdated {
+				got = append(got, c.catalog+" "+c.name())
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("outdatedModules = %q, want %q", got, tt.want)

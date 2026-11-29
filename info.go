@@ -13,13 +13,14 @@ type containerInfo struct {
 	name, catalog, build, categories, licence, doi, gui, location string
 }
 
-// readContainerInfo returns a winner's metadata and local location.
-func readContainerInfo(name string) (containerInfo, error) {
-	containers, err := readContainers()
+// readContainerInfo returns a winner's metadata and local location, from
+// catalogName alone when it is not "".
+func readContainerInfo(catalogName, name string) (containerInfo, error) {
+	containers, err := readContainers(catalogName)
 	if err != nil {
 		return containerInfo{}, err
 	}
-	c, err := lookupContainer(containers, name)
+	c, err := lookupContainer(containers, name, catalogName)
 	if err != nil {
 		return containerInfo{}, err
 	}
@@ -70,13 +71,17 @@ func readContainerInfo(name string) (containerInfo, error) {
 }
 
 func newInfoCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:               "info <tool/version>",
 		Short:             "Show a container's details and location",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			info, err := readContainerInfo(args[0])
+			catalogName, err := catalogFlag(cmd)
+			if err != nil {
+				return err
+			}
+			info, err := readContainerInfo(catalogName, args[0])
 			if err != nil {
 				return err
 			}
@@ -88,4 +93,6 @@ func newInfoCommand() *cobra.Command {
 			return err
 		},
 	}
+	addCatalogFlag(cmd)
+	return cmd
 }

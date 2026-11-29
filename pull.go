@@ -378,7 +378,7 @@ func printPulled(stdout io.Writer, c container, loc location, downloaded bool) e
 }
 
 func newPullCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "pull <tool/version>...",
 		Short: "Download containers to this machine",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -392,7 +392,7 @@ func newPullCommand() *cobra.Command {
 			return completeContainerNames(cmd, nil, toComplete)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cs, err := lookupContainers(args)
+			cs, err := lookupContainers(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -405,18 +405,25 @@ func newPullCommand() *cobra.Command {
 			return pullAll(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg, cs)
 		},
 	}
+	addCatalogFlag(cmd)
+	return cmd
 }
 
 // lookupContainers returns the winning container for each name, once each,
-// so every name is checked before anything is downloaded.
-func lookupContainers(names []string) ([]container, error) {
-	containers, err := readContainers()
+// so every name is checked before anything is downloaded. cmd's --catalog,
+// if given, picks the catalog to look in.
+func lookupContainers(cmd *cobra.Command, names []string) ([]container, error) {
+	catalogName, err := catalogFlag(cmd)
+	if err != nil {
+		return nil, err
+	}
+	containers, err := readContainers(catalogName)
 	if err != nil {
 		return nil, err
 	}
 	var cs []container
 	for _, name := range names {
-		c, err := lookupContainer(containers, name)
+		c, err := lookupContainer(containers, name, catalogName)
 		if err != nil {
 			return nil, err
 		}

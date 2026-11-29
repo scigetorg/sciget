@@ -5,8 +5,8 @@ login node. sciget reads a catalog of published containers, fetches each
 container's image, and runs it through Apptainer. One static binary, no root.
 
 > **Status: not yet released.** sciget runs containers on a CVMFS share or
-> downloaded with `sciget pull` from Nectar or S3. Downloads from the
-> Quay and GHCR registries, and modules, are planned.
+> downloaded with `sciget pull` from Nectar or S3, and `sciget install` makes
+> modules for them. Downloads from the Quay and GHCR registries are planned.
 
 ## Building
 
@@ -79,10 +79,13 @@ keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 | `sciget refresh` | Download the latest catalogs in use |
 | `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
+| `sciget exec <tool/version> <command> [args...]` | Run a command in a container |
+| `sciget shell <tool/version>` | Open a shell in a container |
 | `sciget pull <tool/version>...` | Download containers into `container_dir`, `parallel_pulls` (3) at a time |
 | `sciget install <tool/version>...` | Download containers, then make a module for each, so `module load` works |
 | `sciget doctor` | Report problems, such as stopped downloads, and the commands that fix them |
 | `sciget config [get\|set\|unset\|list]` | Show and change settings |
+| `--catalog <name>` (on `find`, `info`, `exec`, `shell`, `pull` and `install`) | Use only that catalog in use, as if it were the only one; it picks a copy another catalog shadows |
 | `--system` (on `catalog add/remove/use/unuse` and `config set/unset`) | Change the system files in `/etc/sciget` for every user; needs root |
 | `sciget completion <shell>` | Print a shell completion script |
 | `sciget version` | Print the version |
@@ -97,8 +100,8 @@ one), and Apptainer can open it. Set `warn_missing_checksum` to true to be
 told when no SHA-256 was published. Before downloading, sciget checks the
 disk has room (quotas are not seen).
 
-Running a container that is not on the machine (`sciget apptainer exec`,
-`shell`, or a launch in the interface) asks first, since the cause may be
+Running a container that is not on the machine (`sciget exec`, `sciget
+shell`, or a launch in the interface) asks first, since the cause may be
 a share that is not mounted: `[y]es, [n]o, [A]lways (yes, saved as the
 default)`. Always sets `auto_pull`, after which sciget downloads without
 asking. Outside a terminal, with `auto_pull` off, it stops and says how
@@ -118,7 +121,10 @@ image sciget puts there makes neurocommand skip setting it up.
 a Lmod module for it: `<module_dir>/<catalog>/fsl/6.0.7.8.lua`
 (`module_dir` defaults to `~/.local/share/sciget/modules`). Each command in
 the container gets a small wrapper that runs it through sciget, so it gets
-the same Apptainer settings as `sciget apptainer exec`. A container on a
+the same Apptainer settings as `sciget exec`. Each wrapper names its catalog,
+so a catalog added later that lists the same name does not take it over;
+wrappers written by an earlier sciget run whichever catalog wins, so run
+`sciget install --catalog <catalog> <tool/version>` again to pin them. A container on a
 share, such as CVMFS, gets no module from sciget: use the share's own
 modules. One that is also in your own `container_dir` gets one (see
 Shared machines).

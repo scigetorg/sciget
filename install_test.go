@@ -14,6 +14,7 @@ func TestInstall(t *testing.T) {
 		args       []string
 		onShare    bool   // fsl/6.0.3 is on the share, not downloaded
 		shareStore bool   // container_dir is the share's folder, as an admin's is
+		shadowed   bool   // a lab catalog ahead of neuro also lists fsl/6.0.3
 		modulePath string // MODULEPATH; {modules} is module_dir
 		wantCode   int
 		wantStdout string // {path} is the container's path, {modules} module_dir
@@ -31,6 +32,11 @@ func TestInstall(t *testing.T) {
 			wantStdout: "fsl/6.0.3 is already on the machine: {path}\n" +
 				"No module written for fsl/6.0.3: it is on the neuro share, which provides its modules\n"},
 		{name: "a share that is also container_dir gets a module", args: []string{"install", "fsl/6.0.3"}, shareStore: true,
+			wantStdout: "fsl/6.0.3 is already on the machine: {path}\n" +
+				"Installed fsl/6.0.3: module fsl/6.0.3, 2 commands\n" +
+				"To use sciget's modules, run: module use {modules}/neuro\n", wantModule: true},
+		{name: "--catalog installs a shadowed copy into its catalog's folder", args: []string{"install", "--catalog", "neuro", "fsl/6.0.3"},
+			shadowed: true,
 			wantStdout: "fsl/6.0.3 is already on the machine: {path}\n" +
 				"Installed fsl/6.0.3: module fsl/6.0.3, 2 commands\n" +
 				"To use sciget's modules, run: module use {modules}/neuro\n", wantModule: true},
@@ -54,6 +60,23 @@ func TestInstall(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if tt.shadowed {
+				lab := catalog{Name: "lab", URL: exampleURL("lab"), Use: true}
+				listPath, err := catalogListPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeCatalogList(listPath, []catalog{lab, cat}, false); err != nil {
+					t.Fatal(err)
+				}
+				labDir := lab.dir(filepath.Join(base, "cache"))
+				if err := os.MkdirAll(labDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(labDir, "apps.json"), []byte(`{"fsl":{"apps":{"fsl 6.0.3":{"version":"20240101"}}}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Setenv("MODULEPATH", strings.ReplaceAll(tt.modulePath, "{modules}", moduleDir))
 			layout, _ := defaultValue("container_layout")
 			dir := store
@@ -76,6 +99,9 @@ func TestInstall(t *testing.T) {
 			_, err := os.Stat(filepath.Join(moduleDir, "neuro", "fsl", "6.0.3.lua"))
 			if (err == nil) != tt.wantModule {
 				t.Errorf("module written: %v, want %v", err == nil, tt.wantModule)
+			}
+			if _, err := os.Stat(filepath.Join(moduleDir, "lab")); err == nil {
+				t.Errorf("a module was written for catalog lab")
 			}
 		})
 	}

@@ -448,3 +448,37 @@ func completeCatalogNames(cmd *cobra.Command, args []string, toComplete string) 
 	}
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
+
+// addCatalogFlag gives cmd the --catalog flag, which catalogFlag reads.
+func addCatalogFlag(cmd *cobra.Command) {
+	cmd.Flags().String("catalog", "", "use only this catalog, one in use")
+	cmd.RegisterFlagCompletionFunc("catalog", completeUsedCatalogNames)
+}
+
+// catalogFlag returns the catalog cmd's --catalog names, or "" when it is not
+// given or cmd has no such flag.
+func catalogFlag(cmd *cobra.Command) (string, error) {
+	f := cmd.Flags().Lookup("catalog")
+	if f == nil {
+		return "", nil
+	}
+	if f.Changed && f.Value.String() == "" {
+		return "", usageError{"--catalog must not be empty"}
+	}
+	return f.Value.String(), nil
+}
+
+// completeUsedCatalogNames suggests the names of the catalogs in use.
+func completeUsedCatalogNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	_, used, err := usedCatalogs()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveError
+	}
+	var names []string
+	for _, c := range used {
+		if strings.HasPrefix(c.Name, toComplete) {
+			names = append(names, c.Name)
+		}
+	}
+	return names, cobra.ShellCompDirectiveNoFileComp
+}

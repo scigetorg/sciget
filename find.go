@@ -14,7 +14,11 @@ func newFindCommand() *cobra.Command {
 		Use:   "find [words...]",
 		Short: "List the containers in the catalogs in use",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			containers, err := readContainers()
+			catalogName, err := catalogFlag(cmd)
+			if err != nil {
+				return err
+			}
+			containers, err := readContainers(catalogName)
 			if err != nil {
 				return err
 			}
@@ -27,7 +31,11 @@ func newFindCommand() *cobra.Command {
 			return writeContainers(out, matches, isTerminal(out))
 		},
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			containers, err := readContainers()
+			catalogName, err := catalogFlag(cmd)
+			if err != nil {
+				return nil, cobra.ShellCompDirectiveError
+			}
+			containers, err := readContainers(catalogName)
 			if err != nil {
 				return nil, cobra.ShellCompDirectiveError
 			}
@@ -35,6 +43,7 @@ func newFindCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "include hidden containers")
+	addCatalogFlag(cmd)
 	return cmd
 }
 
