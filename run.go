@@ -1,17 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -22,14 +17,12 @@ import (
 var runApptainer = execApptainer
 
 // location is where a container was found: its path, the catalog whose
-// share holds it ("" when it is in the store), whether it is another
-// build than the catalog's (usually an older one), and the build date of
-// the image found on disk.
+// share holds it ("" when it is in the store), and whether it is another
+// build than the catalog's, usually an older one.
 type location struct {
-	path      string
-	share     string
-	older     bool
-	buildDate string
+	path  string
+	share string
+	older bool
 }
 
 // notOnMachineError identifies a known container missing from local storage.
@@ -91,7 +84,7 @@ func locate(cfg config, c container) (location, error) {
 			return location{}, err
 		}
 		if path != "" {
-			return location{path: path, share: share.Name, buildDate: c.buildDate}, nil
+			return location{path: path, share: share.Name}, nil
 		}
 	}
 	// The store is resolved only after the share misses, so a share hit
@@ -104,173 +97,45 @@ func locate(cfg config, c container) (location, error) {
 	if err != nil {
 		return location{}, err
 	}
-	path, err := findStoreContainer(dir, layout, c)
+	path, err := findContainer(dir, layout, c)
 	if err != nil {
 		return location{}, err
 	}
 	if path != "" {
-		return location{path: path, buildDate: c.buildDate}, nil
+		return location{path: path}, nil
 	}
 	if share.Dir != "" {
-		path, date, err := otherBuildIn(share.Dir, shareLayout, c, false)
+		path, err := otherBuild(share.Dir, shareLayout, c)
 		if err != nil {
 			return location{}, err
 		}
 		if path != "" {
-			return location{path: path, share: share.Name, older: true, buildDate: date}, nil
+			return location{path: path, share: share.Name, older: true}, nil
 		}
 	}
-	path, date, err := otherBuildIn(dir, layout, c, true)
+	path, err = otherBuild(dir, layout, c)
 	if err != nil {
 		return location{}, err
 	}
 	if path != "" {
-		return location{path: path, older: true, buildDate: date}, nil
+		return location{path: path, older: true}, nil
 	}
 	return location{}, notOnMachineError{name: c.name()}
 }
 
-// findStoreContainer returns c's path in container_dir if a matching image
-// is present, rejecting files whose SIF header indicates another architecture
-// and (for ambiguous store paths shared across architectures) verifying
-// published size and SHA-256.
-func findStoreContainer(dir, layout string, c container) (string, error) {
-	path, err := findContainer(dir, layout, c)
-	if err != nil || path == "" {
-		return path, err
-	}
-	ok, err := matchesLocalStore(path, c, c.ambiguousStore, c.ambiguousStore)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", nil
-	}
-	return path, nil
-}
-
-// expectedStoreArch returns the CPU architecture expected for a local SIF
-// image backing c. Containers with unspecified or "any" architecture expect
-// the host's own architecture.
-func expectedStoreArch(c container) string {
-	switch arch := c.effectiveArch(); arch {
-	case "", "any":
-		return hostArch()
-	default:
-		return arch
-	}
-}
-
-// matchesLocalStore checks whether a file or sandbox in container_dir matches c:
-// it always checks a SIF header's architecture (64-byte read), checks published
-// size and SHA-256 when checkPublished is true, and requires positive
-// verification (a matching published SHA-256 or a matching SIF architecture
-// header) when requireVerified is true so unverifiable sandbox directories and
-// unverified files cannot leak across incompatible architectures.
-func matchesLocalStore(path string, c container, checkPublished, requireVerified bool) (bool, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false, fmt.Errorf("locating %s: %w", c.name(), err)
-	}
-	wantArch := expectedStoreArch(c)
-	if !info.Mode().IsRegular() {
-		return !requireVerified, nil
-	}
-	if checkPublished && c.published.size > 0 && info.Size() != c.published.size {
-		return false, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false, fmt.Errorf("locating %s: %w", c.name(), err)
-	}
-	defer f.Close()
-	hasSHA := checkPublished && c.published.sha256 != ""
-	if wantArch != "" {
-		var hdr [64]byte
-		gotArch := ""
-		if n, _ := io.ReadFull(f, hdr[:]); n >= 47 {
-			gotArch = sifArch(hdr[:n])
-		}
-		if gotArch != "" && gotArch != wantArch {
-			return false, nil
-		}
-		if requireVerified && !hasSHA && gotArch != wantArch {
-			return false, nil
-		}
-		if hasSHA {
-			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				return false, fmt.Errorf("locating %s: %w", c.name(), err)
-			}
-		}
-	}
-	if hasSHA {
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return false, fmt.Errorf("locating %s: %w", c.name(), err)
-		}
-		if hex.EncodeToString(h.Sum(nil)) != c.published.sha256 {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// sifArch extracts the normalized CPU architecture from a Singularity Image
-// Format (SIF) header, or "" if hdr is not a SIF header with a known arch.
-func sifArch(hdr []byte) string {
-	if len(hdr) < 47 || !bytes.Equal(hdr[32:42], []byte("SIF_MAGIC\x00")) {
-		return ""
-	}
-	switch string(hdr[45:47]) {
-	case "01":
-		return "386"
-	case "02":
-		return "x86_64"
-	case "03":
-		return "arm"
-	case "04":
-		return "aarch64"
-	case "05":
-		return "ppc64"
-	case "06":
-		return "ppc64le"
-	case "07":
-		return "mips"
-	case "08":
-		return "mipsle"
-	case "09":
-		return "mips64"
-	case "10":
-		return "mips64le"
-	case "11":
-		return "s390x"
-	case "12":
-		return "riscv64"
-	case "13":
-		return "loong64"
-	default:
-		return ""
-	}
-}
-
 // otherBuild returns the path of the newest build of c's tool and version in
-// dir other than c's own, or "" if there is none. Candidates whose SIF header
-// indicates a mismatched architecture are skipped. A build date is eight digits.
+// dir other than c's own, or "" if there is none. A build date is eight
+// digits.
 func otherBuild(dir, layout string, c container) (string, error) {
-	path, _, err := otherBuildIn(dir, layout, c, true)
-	return path, err
-}
-
-func otherBuildIn(dir, layout string, c container, isStore bool) (string, string, error) {
 	if _, err := layoutPath(layout, c); err != nil {
-		return "", "", err
+		return "", err
 	}
 	// The layout is escaped first: its own characters are literal too.
 	pattern := strings.NewReplacer("{tool}", globEscape(c.tool), "{version}", globEscape(c.version),
 		"{date}", strings.Repeat("[0-9]", 8)).Replace(globEscape(layout))
 	matches, err := filepath.Glob(filepath.Join(globEscape(dir), filepath.FromSlash(pattern)))
 	if err != nil {
-		return "", "", fmt.Errorf("locating %s: %w", c.name(), err)
+		return "", fmt.Errorf("locating %s: %w", c.name(), err)
 	}
 	best, bestDate := "", ""
 	for _, match := range matches {
@@ -280,33 +145,20 @@ func otherBuildIn(dir, layout string, c container, isStore bool) (string, string
 		for i := 0; i+8 <= len(match); i++ {
 			other := c
 			other.buildDate = match[i : i+8]
-			if other.buildDate == c.buildDate {
-				continue
-			}
 			relative, err := layoutPath(layout, other)
 			if err != nil || filepath.Join(dir, relative) != match || other.buildDate <= bestDate {
 				continue
 			}
 			path, err := findContainer(dir, layout, other)
 			if err != nil {
-				return "", "", err
-			}
-			if path != "" {
-				requireVerified := isStore && slices.Contains(c.foreignDates, other.buildDate)
-				ok, err := matchesLocalStore(path, other, false, requireVerified)
-				if err != nil {
-					return "", "", err
-				}
-				if !ok {
-					path = ""
-				}
+				return "", err
 			}
 			if path != "" {
 				best, bestDate = path, other.buildDate
 			}
 		}
 	}
-	return best, bestDate, nil
+	return best, nil
 }
 
 // globEscape escapes the characters filepath.Glob treats as special.
@@ -356,51 +208,6 @@ type launchSettings struct {
 	xauthorityVar string
 	tmpVars       []string
 	tmpTarget     string
-	prompt        string // PS1 for shell verb, unless overridden by user/config
-}
-
-// safePromptToken reduces s to safe ASCII characters [A-Za-z0-9._+-] (capped
-// at 32 bytes) so it can be embedded in PS1 without shell/prompt expansion.
-func safePromptToken(s string) string {
-	const maxLen = 32
-	var b strings.Builder
-	for _, r := range s {
-		if b.Len() >= maxLen {
-			break
-		}
-		if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' ||
-			r == '.' || r == '_' || r == '+' || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "container"
-	}
-	return b.String()
-}
-
-// containerShellPrompt returns a safe Apptainer shell prompt naming c.
-func containerShellPrompt(c container) string {
-	return fmt.Sprintf("[%s/%s] Apptainer> ", safePromptToken(c.tool), safePromptToken(c.version))
-}
-
-// hasPromptOverride reports whether the caller or configured Apptainer
-// arguments already specify a custom container prompt.
-func hasPromptOverride(s launchSettings) bool {
-	if os.Getenv("APPTAINERENV_PS1") != "" || os.Getenv("SINGULARITYENV_PS1") != "" {
-		return true
-	}
-	for _, list := range [][]string{s.global, s.verbArgs, s.extra, s.catalog} {
-		for _, arg := range list {
-			if strings.HasPrefix(arg, "PS1=") || strings.HasPrefix(arg, "--env=PS1=") ||
-				strings.Contains(arg, ",PS1=") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // readLaunchSettings reads the settings for running c with verb.
@@ -434,16 +241,13 @@ func readLaunchSettings(cfg config, verb string, c container) (launchSettings, e
 	if useCatalog {
 		s.catalog = c.apptainerArgs
 	}
-	if verb == "shell" && !hasPromptOverride(s) {
-		s.prompt = containerShellPrompt(c)
-	}
 	return s, nil
 }
 
 // apptainerArgs builds argv for running image with verb: the binary as
 // configured, global arguments, the verb, its arguments with placeholders
-// expanded, the shell prompt (if any), extra and catalog arguments, the image
-// and, for exec, the command.
+// expanded, extra and catalog arguments, the image and, for exec, the
+// command.
 func apptainerArgs(s launchSettings, verb, image string, command []string) ([]string, error) {
 	args := append([]string{s.apptainer}, s.global...)
 	args = append(args, verb)
@@ -457,9 +261,6 @@ func apptainerArgs(s launchSettings, verb, image string, command []string) ([]st
 			continue
 		}
 		args = append(args, arg)
-	}
-	if verb == "shell" && s.prompt != "" {
-		args = append(args, "--env", "PS1="+s.prompt)
 	}
 	args = append(args, s.extra...)
 	args = append(args, s.catalog...)
@@ -643,17 +444,6 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 				line := shellJoin(append([]string{path}, argv[1:]...))
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
 				return err
-			}
-			if verb == "shell" && isTerminal(cmd.ErrOrStderr()) {
-				where := c.fileName()
-				if loc.buildDate != "" && loc.buildDate != c.buildDate {
-					where = c.image + "_" + loc.buildDate
-				}
-				if loc.share != "" {
-					where += ", " + loc.share + " share"
-				}
-				fmt.Fprintf(cmd.ErrOrStderr(), "sciget: container shell in %s (%s). Type exit to return.\n",
-					printable(c.name()), printable(where))
 			}
 			return runApptainer(path, argv, os.Environ())
 		},

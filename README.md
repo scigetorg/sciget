@@ -31,10 +31,8 @@ That link is a domains file, so it adds one catalog per domain:
 `neurodesk-neuroimaging` and `neurodesk-microscopy`.
 
 Run on a terminal with no command, sciget opens a full-screen interface:
-search, pick containers, stage tools into a session, open a host terminal
-with their tools loaded (or enter a container shell directly), launch GUI
-applications, and press `?` or `F1` for in-app help. Mouse and keyboard
-both work.
+search, pick a container and open a shell in it or launch its applications.
+Mouse and keyboard both work.
 
 Catalog URLs must use https. Plain http is allowed only to this machine,
 such as a port forwarded through an SSH tunnel
@@ -63,9 +61,7 @@ serve its containers. The file's name does not matter.
 | Field | Required | Meaning |
 |---|---|---|
 | `schemaVersion` | yes | 1 |
-| `appJsonUrl` | no | The apps list: a URL, or relative to this file. Without it (and without `eessiCatalogUrl`) the catalog is empty until a later `sciget refresh` finds one |
-| `eessiCatalogUrl` | no | Sibling curated EESSI CVMFS Lmod module catalog (`eessi.json`), refreshed alongside `apps.json` and browsed explicitly via `sciget eessi` |
-| `eessi_stacks` | no | EESSI stack versions (`YYYY.MM`) enabled for the domain |
+| `appJsonUrl` | no | The apps list: a URL, or relative to this file. Without it the catalog is empty until a later `sciget refresh` finds one |
 | `downloadUrls` | no | Mirrors for the containers, tried in order; each https with `{file}` once. Without them, containers come only from a share (`--dir`) |
 | `title`, `description` | no | Shown in a later release |
 
@@ -79,16 +75,12 @@ keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 | Command | What it does |
 |---|---|
 | `sciget` or `sciget ui` | Browse and launch containers in a full-screen interface |
-| `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name for this architecture wins |
+| `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name wins |
 | `sciget refresh` | Download the latest catalogs in use |
-| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden and other-architecture ones) |
+| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
-| `sciget eessi [find\|info\|launch]` | Browse and launch curated EESSI CVMFS modules (explicit opt-in; no DOI). Put `launch` flags (`--stack`, `--gpu`, `--launcher`) before the tool name |
 | `sciget pull <tool/version>...` | Download containers into `container_dir`, `parallel_pulls` (3) at a time |
 | `sciget install <tool/version>...` | Download containers, then make a module for each, so `module load` works |
-| `sciget shell [tool/version...]` | Start a host shell session with one or more tools loaded (module or cached wrappers) |
-| `sciget add <tool/version>...` | Add tools live into the active `sciget shell` session |
-| `sciget session [list\|add\|remove]` | Inspect or modify tools in the active `sciget shell` session |
 | `sciget doctor` | Report problems, such as stopped downloads, and the commands that fix them |
 | `sciget config [get\|set\|unset\|list]` | Show and change settings |
 | `--system` (on `catalog add/remove/use/unuse` and `config set/unset`) | Change the system files in `/etc/sciget` for every user; needs root |
@@ -145,30 +137,6 @@ finds. Names in `finder_excludes`, such as `bash` and `sudo`, are never
 wrapped from a container's own folders. Wrappers call sciget by the name in
 `module_sciget` (default `sciget`, found on PATH). Run `sciget install`
 again to rebuild a module.
-
-## Sessions
-
-`sciget shell [tool/version...]` (and **Open a terminal** in the TUI) starts
-an interactive host subshell (`$SHELL`, falling back to `bash` or `sh`) with
-the selected tools ready to use:
-
-- When Lmod is available and `sciget install` has written a matching module for
-  a local container, the session loads it via `module load`.
-- Otherwise — including when Lmod is not installed or the container lives only
-  on a share such as CVMFS — sciget prepares cached wrapper scripts under
-  `cache_dir` and puts them on `PATH` without modifying `module_dir`.
-- Host tools (`git`, editors, Slurm) stay available and multiple containers can
-  be combined in one shell. Inside the session, run `sciget add <tool/version>`
-  to load another tool (or switch versions), `sciget session` to list loaded
-  tools, and `sciget session remove <tool>` to unload one. In the TUI, click
-  **+ Add to session** to stage several tools before opening the terminal.
-- The prompt shows the active session tools (set `SCIGET_DISABLE_PROMPT=1` to
-  opt out). Reserved host variables (such as `PATH`, `LD_*`, `PS1`, and
-  `APPTAINER*`) are never overwritten by container `DEPLOY_ENV_*` metadata.
-- When you need the container's own internal environment (for example its
-  Python or R installation), use **Open container shell** in the TUI or
-  `sciget apptainer shell <tool/version>`, which enters the container directly
-  with `[<tool>/<version>] Apptainer> ` in the prompt.
 
 ## System setup
 
