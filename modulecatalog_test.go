@@ -67,6 +67,8 @@ func TestParseModuleCatalog(t *testing.T) {
 // fakeInit is an init script defining a module command that logs to $LOG.
 // It also writes to stdout, which sciget must send to stderr.
 // FAIL_PURGE, FAIL_LOAD (a module) and NOT_LOADED (a module) make it fail.
+// As in Lmod after a purge, a load checks every name before loading any, and
+// only a loaded EESSI module makes the others visible.
 const fakeInit = `echo "init sees $# arguments" >> "$LOG"
 echo "init banner on stdout"
 module() {
@@ -74,7 +76,10 @@ module() {
 	--force) echo "purge" >> "$LOG"; echo "purge on stdout"; [ -z "$FAIL_PURGE" ] ;;
 	load) shift
 		for m in "$@"; do
+			case $m:$LOADED in EESSI/*|*:EESSI/*) ;; *) return 1 ;; esac
 			[ "$m" = "$FAIL_LOAD" ] && return 1
+		done
+		for m in "$@"; do
 			LOADED="$LOADED:$m"
 		done
 		export LOADED
@@ -109,10 +114,10 @@ func TestRunModule(t *testing.T) {
 		{name: "runs the command with the modules loaded, matched exactly for the load only", init: fakeInit,
 			command: []string{"sh", "-c", `printf '%s|%s|%s|%s' "$LOADED" "$1" "$2" "$LMOD_EXACT_MATCH"`, "x", "a b", ""},
 			wantOut: ":EESSI/2025.06:GROMACS/2025.2|a b||",
-			wantLog: "init sees 0 arguments\npurge\nload EESSI/2025.06 GROMACS/2025.2 exact=yes\n"},
+			wantLog: "init sees 0 arguments\npurge\nload EESSI/2025.06 exact=yes\nload GROMACS/2025.2 exact=yes\n"},
 		{name: "a command that is a dash is a command", init: fakeInit, command: []string{"-a"}, wantErr: "exec: -a: not found"},
 		{name: "BASH_ENV is not run", init: fakeInit, bashEnv: true,
-			command: []string{"true"}, wantLog: "init sees 0 arguments\npurge\nload EESSI/2025.06 GROMACS/2025.2 exact=yes\n"},
+			command: []string{"true"}, wantLog: "init sees 0 arguments\npurge\nload EESSI/2025.06 exact=yes\nload GROMACS/2025.2 exact=yes\n"},
 		{name: "init that sets the script's plain variable names", init: fakeInit + "init=x label=x n=0 cmd=(false) modules=(X/1) m=x\n",
 			command: []string{"sh", "-c", `printf '%s' "$LOADED"`}, wantOut: ":EESSI/2025.06:GROMACS/2025.2"},
 		{name: "a shell has module and names the entry", init: fakeInit,
@@ -131,7 +136,7 @@ func TestRunModule(t *testing.T) {
 		{name: "init without module", init: "true\n", command: []string{"true"}, wantErr: "did not set up the module command"},
 		{name: "purge fails", init: fakeInit, env: []string{"FAIL_PURGE=1"}, command: []string{"true"}, wantErr: "module purge failed"},
 		{name: "load fails", init: fakeInit, env: []string{"FAIL_LOAD=GROMACS/2025.2"}, command: []string{"true"},
-			wantErr: "module load EESSI/2025.06 GROMACS/2025.2 failed"},
+			wantErr: "module load GROMACS/2025.2 failed"},
 		{name: "a module not loaded", init: fakeInit, env: []string{"NOT_LOADED=EESSI/2025.06"}, command: []string{"true"},
 			wantErr: "module EESSI/2025.06 did not load"},
 		{name: "init outside lmod_init_roots", init: fakeInit, outside: true, command: []string{"true"},

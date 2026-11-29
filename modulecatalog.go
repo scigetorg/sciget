@@ -88,9 +88,13 @@ if [ "$(type -t module)" != function ]; then
 	exit 1
 fi
 module --force purge >&2 || { echo "sciget: module purge failed" >&2; exit 1; }
-# Exact names for this load only, so the user's own loads are as usual.
-LMOD_EXACT_MATCH=yes module load "${_sciget_modules[@]}" >&2 ||
-	{ echo "sciget: module load ${_sciget_modules[*]} failed" >&2; exit 1; }
+# One load per module: Lmod checks every name of a load before any runs,
+# and after the purge only the stack module's load makes the rest visible.
+# Exact names for these loads only, so the user's own loads are as usual.
+for _sciget_m in "${_sciget_modules[@]}"; do
+	LMOD_EXACT_MATCH=yes module load "$_sciget_m" >&2 ||
+		{ echo "sciget: module load $_sciget_m failed" >&2; exit 1; }
+done
 for _sciget_m in "${_sciget_modules[@]}"; do
 	module is-loaded "$_sciget_m" >&2 || { echo "sciget: module $_sciget_m did not load" >&2; exit 1; }
 done
