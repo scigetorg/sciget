@@ -29,10 +29,24 @@ type aboutMsg struct {
 // "muted", "accent" or "err".
 type overlayLine struct{ text, style string }
 
-// openHelp opens Help.
+// openHelp opens Help, listing the CLI's commands as they are now.
 func (m *model) openHelp() {
 	m.closeOverlay()
-	m.overlay = "help"
+	m.overlay, m.helpCLI = "help", cliCommands()
+}
+
+// cliCommands returns each visible top-level command's name and summary.
+func cliCommands() [][2]string {
+	root := newRootCommand()
+	addHelpCommand(root)
+	addCompletionCommand(root)
+	var out [][2]string
+	for _, c := range root.Commands() {
+		if !c.Hidden {
+			out = append(out, [2]string{c.Name(), c.Short})
+		}
+	}
+	return out
 }
 
 // openAbout opens About & commands for the selected container and returns
@@ -154,13 +168,14 @@ func (m *model) handleOverlay(msg tea.Msg) (bool, tea.Cmd) {
 // overlayLines returns the open overlay's lines, wrapped to width.
 func (m model) overlayLines(width int) []overlayLine {
 	if m.overlay == "help" {
-		return helpLines(width)
+		return helpLines(width, m.helpCLI)
 	}
 	return m.aboutLines(width)
 }
 
-// helpLines returns Help's lines, wrapped to width.
-func helpLines(width int) []overlayLine {
+// helpLines returns Help's lines, with cli from cliCommands, wrapped to
+// width.
+func helpLines(width int, cli [][2]string) []overlayLine {
 	var out []overlayLine
 	heading := func(title string) {
 		if len(out) > 0 {
@@ -201,13 +216,8 @@ func helpLines(width int) []overlayLine {
 	item("exit", "Leave the session")
 
 	heading("CLI commands")
-	root := newRootCommand()
-	addHelpCommand(root)
-	addCompletionCommand(root)
-	for _, c := range root.Commands() {
-		if !c.Hidden {
-			item("sciget "+c.Name(), c.Short)
-		}
+	for _, c := range cli {
+		item("sciget "+c[0], c[1])
 	}
 	return out
 }

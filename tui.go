@@ -187,6 +187,7 @@ type model struct {
 	aboutLoading bool
 	aboutList    *commandList // the selected container's, once read
 	aboutErr     error
+	helpCLI      [][2]string // the CLI commands Help lists, read when it opens
 }
 
 func newModel(s tuiSettings, containers []container, loadErr error, st tuiState) model {
@@ -355,6 +356,9 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.layout().tooSmall {
+			m.closeOverlay()
+		}
 	case tea.BackgroundColorMsg:
 		m.dark = msg.IsDark()
 		m.th = newTheme(m.dark)
@@ -430,6 +434,10 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		m.refreshing = false
 		outcome := refreshOutcome(msg.results, msg.err)
 		m.notice = &outcome
+		reopen := m.overlay == "about"
+		if reopen {
+			m.closeOverlay() // read again below, from the new catalogs
+		}
 		if msg.readErr != nil && m.loadErr == nil {
 			m.notice = &callout{state: "failed", detail: "Couldn't read the catalogs: " + msg.readErr.Error()}
 			return nil
@@ -441,13 +449,8 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		if m.loadErr != nil {
 			m.focus = m.emptyControl()
 		}
-		if m.overlay == "about" {
-			// Read again from the new catalogs, unless there is no
-			// container to show; openAbout leaves it closed then.
-			m.closeOverlay()
-			if m.loadErr == nil {
-				return m.openAbout()
-			}
+		if reopen && m.loadErr == nil {
+			return m.openAbout() // stays closed if nothing is selected
 		}
 	default:
 		// The search's own messages, such as a clipboard read.

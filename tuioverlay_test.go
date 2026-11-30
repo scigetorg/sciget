@@ -25,7 +25,7 @@ func overlayText(lines []overlayLine) string {
 
 func TestHelpLines(t *testing.T) {
 	const width = 76
-	lines := helpLines(width)
+	lines := helpLines(width, cliCommands())
 	text := overlayText(lines)
 	var headings []string
 	for _, l := range lines {
@@ -198,12 +198,14 @@ func TestOverlayInput(t *testing.T) {
 		{name: "Down and Home", msgs: []tea.Msg{f1, down, down, tea.KeyPressMsg{Code: tea.KeyHome}},
 			wantOverlay: "help", wantApps: 2},
 		{name: "PgDn scrolls a page, up to the end", msgs: []tea.Msg{f1, tea.KeyPressMsg{Code: tea.KeyPgDown}},
-			wantOverlay: "help", wantTop: min(31, len(helpLines(76))-32), wantApps: 2},
+			wantOverlay: "help", wantTop: min(31, len(helpLines(76, cliCommands()))-32), wantApps: 2},
 		{name: "Ctrl+C asks to quit", msgs: []tea.Msg{f1, ctrlC}, wantQuit: true, wantApps: 2},
 		{name: "no Help when the screen is too small", msgs: []tea.Msg{tea.WindowSizeMsg{Width: 60, Height: 20}, f1},
 			wantApps: 2},
-		{name: "a shrunk screen takes keys as usual", msgs: []tea.Msg{f1, tea.WindowSizeMsg{Width: 60, Height: 20}, esc},
+		{name: "a shrunk screen closes Help and takes keys as usual", msgs: []tea.Msg{f1, tea.WindowSizeMsg{Width: 60, Height: 20}, esc},
 			wantQuit: true, wantApps: 2},
+		{name: "a screen shrunk and grown again has Help closed", msgs: []tea.Msg{f1, tea.WindowSizeMsg{Width: 60, Height: 20},
+			tea.WindowSizeMsg{Width: 160, Height: 45}}, wantApps: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := tuiSettings{cacheDir: t.TempDir()}
@@ -260,9 +262,11 @@ func TestAbout(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		containers  []container
+		readErr     error
 		wantOverlay string
 	}{
 		{name: "a refresh reads it again", containers: tuiContainers, wantOverlay: "about"},
+		{name: "a refresh that cannot read the catalogs closes it", readErr: errors.New("broken")},
 		{name: "a refresh that leaves an empty state closes it"},
 		{name: "a refresh that makes the entry a module closes it",
 			containers: []container{{tool: "itksnap", version: "4.4.0", catalog: "eessi", modules: []string{"EESSI/2025.06"}}}},
@@ -272,7 +276,7 @@ func TestAbout(t *testing.T) {
 			m.openAbout()
 			id := m.aboutID
 			m.handle(aboutMsg{id: id, list: commandList{}})
-			cmd := m.handle(refreshMsg{containers: tt.containers})
+			cmd := m.handle(refreshMsg{containers: tt.containers, readErr: tt.readErr})
 			if m.overlay != tt.wantOverlay || m.aboutList != nil || m.aboutID == id ||
 				(cmd != nil) != (tt.wantOverlay != "") || m.aboutLoading != (tt.wantOverlay != "") {
 				t.Errorf("overlay %q, list %v, id %d (was %d), command %v, loading %v",

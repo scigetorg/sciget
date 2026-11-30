@@ -33,7 +33,7 @@ That link is a domains file, so it adds one catalog per domain:
 
 Run on a terminal with no command, sciget opens a full-screen interface:
 search, pick a container and open a shell in it or launch its applications.
-Mouse and keyboard both work.
+Mouse and keyboard both work; `?` or `F1` opens help.
 
 Catalog URLs must use https. Plain http is allowed only to this machine,
 such as a port forwarded through an SSH tunnel
@@ -210,7 +210,7 @@ no Lmod: `module load` works in a session as usual, but session tools are
 not in `module list`. sciget runs no code it builds
 into your shell: one fixed function reads the session's changes as data.
 `sciget shell --container fsl/6.0.7.8` opens a shell inside the container
-instead.
+instead, with the prompt `[fsl/6.0.7.8] Apptainer> `.
 
 ## Using modules
 
