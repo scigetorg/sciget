@@ -316,6 +316,7 @@ func TestView(t *testing.T) {
 		name          string
 		width, height int
 		loadErr       error
+		containers    []container // tuiContainers when nil
 		setup         func(m *model)
 		want, lacks   []string
 	}{
@@ -339,13 +340,20 @@ func TestView(t *testing.T) {
 		{name: "update result and hint shortened", width: 100, height: 30, setup: func(m *model) {
 			m.updateText = "↑ v0.2.0 available · see github.com/scigetorg/sciget/releases"
 		}, want: []string{"↑ v0.2.0 available"}, lacks: []string{"see github"}},
+		{name: "a GPU build shows its GPU in Details", width: 160, height: 45, containers: []container{
+			{tool: "gromacs", version: "2026.2-cuda", catalog: "eessi", gpu: "cuda", modules: []string{"EESSI/2025.06"}}},
+			want: []string{"GPU         NVIDIA (cuda)"}, lacks: []string{"BUILT"}},
 		{name: "a long failure is clipped", width: 100, height: 30, setup: func(m *model) {
 			m.updateText = "couldn't check (" + strings.Repeat("x", 80) + ")"
 		}, want: []string{"sciget dev · couldn't check (xxx", "…"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := tuiSettings{cacheDir: t.TempDir()}
-			var tm tea.Model = newModel(s, tuiContainers, tt.loadErr, tuiState{})
+			containers := tt.containers
+			if containers == nil {
+				containers = tuiContainers
+			}
+			var tm tea.Model = newModel(s, containers, tt.loadErr, tuiState{})
 			tm, _ = tm.Update(tea.WindowSizeMsg{Width: tt.width, Height: tt.height})
 			m := tm.(model)
 			if tt.setup != nil {
@@ -372,14 +380,5 @@ func TestView(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDetailsGPU(t *testing.T) {
-	gpu := container{tool: "gromacs", version: "2026.2-cuda", catalog: "eessi", gpu: "cuda", modules: []string{"EESSI/2025.06"}}
-	m := testModel(t, 160, 45, []container{gpu})
-	screen := escapeSequence.ReplaceAllString(m.View().Content, "")
-	if !strings.Contains(screen, "GPU         NVIDIA (cuda)") || strings.Contains(screen, "BUILT") {
-		t.Errorf("Details do not show the GPU in place of BUILT:\n%s", screen)
 	}
 }

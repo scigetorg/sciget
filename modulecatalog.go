@@ -58,10 +58,8 @@ func parseModuleCatalog(data []byte) ([]container, error) {
 			return nil, fmt.Errorf("catalog lists %s twice", c.name())
 		case len(e.Modules) == 0:
 			return nil, fmt.Errorf("module entry %q lists no modules", c.name())
-		case e.GPU != nil && string(e.GPU) != `"cuda"`:
-			return nil, fmt.Errorf("module entry %q has gpu %s; the only value is \"cuda\"", c.name(), printable(string(e.GPU)))
-		case e.GPU != nil:
-			c.gpu = "cuda"
+		case e.GPU != nil && (json.Unmarshal(e.GPU, &c.gpu) != nil || c.gpu != "cuda"):
+			return nil, fmt.Errorf("module entry %q has a gpu other than \"cuda\"", c.name())
 		}
 		for _, m := range e.Modules {
 			if !moduleName.MatchString(m) {

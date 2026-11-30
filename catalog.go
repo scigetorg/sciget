@@ -81,7 +81,8 @@ type catalogApp struct {
 // readContainers returns the containers of every catalog in use, sorted by
 // tool, then version, then catalog order. Of the copies of a name, the
 // first that runs on this machine wins, or the first when none does; the
-// others are marked shadowed. A catalog name other than ""
+// others are marked shadowed. A GPU entry on a machine without that GPU is
+// hidden and counts as another machine's. A catalog name other than ""
 // reads that catalog in use alone, as if it were the only one.
 func readContainers(catalogName string) ([]container, error) {
 	cfg, err := readConfig()
@@ -538,7 +539,11 @@ func hasCUDA(cfg config) (bool, error) {
 		return false, err
 	}
 	for _, p := range patterns {
-		if matches, _ := filepath.Glob(p); len(matches) == 0 {
+		matches, err := filepath.Glob(p)
+		if err != nil {
+			return false, fmt.Errorf("gpu_cuda_check: %w", err)
+		}
+		if len(matches) == 0 {
 			return false, nil
 		}
 	}
