@@ -81,9 +81,16 @@ func writeContainers(w io.Writer, containers []container, terminal bool) error {
 		if c.graphical {
 			gui = "yes"
 		}
-		note := ""
+		var notes []string
+		if c.gpu != "" {
+			notes = append(notes, "NVIDIA GPU")
+		}
 		if c.shadowed {
-			note = "(shadowed)"
+			notes = append(notes, "shadowed")
+		}
+		note := ""
+		if len(notes) > 0 {
+			note = "(" + strings.Join(notes, ", ") + ")"
 		}
 		fmt.Fprintf(&rows, "%s\t%s\t%s\t%s\t%s\n",
 			c.name(), c.catalog, strings.Join(c.categories, ", "), gui, note)

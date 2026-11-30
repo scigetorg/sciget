@@ -58,6 +58,7 @@ var configKeys = []configKey{
 	{name: "arch_amd64", kind: listKind, check: eachElement(checkArg), hidden: true},
 	{name: "arch_arm64", kind: listKind, check: eachElement(checkArg), hidden: true},
 	{name: "arch_any", kind: listKind, check: eachElement(checkArg), hidden: true},
+	{name: "gpu_cuda_check", kind: listKind, check: eachElement(checkGlobPath), hidden: true},
 	{name: "max_catalog_size", kind: numberKind, check: checkCatalogSize},
 	{name: "display_start_command", kind: listKind, check: eachElement(checkArg)},
 	{name: "display_start_seconds", kind: numberKind, check: checkSeconds},

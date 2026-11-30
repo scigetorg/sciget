@@ -15,6 +15,7 @@ type containerInfo struct {
 
 	module                                bool
 	description, modules, init, load, run string
+	gpu                                   string // "" when the entry needs none
 }
 
 // readContainerInfo returns a winner's metadata and local location, from
@@ -89,6 +90,12 @@ func moduleEntryInfo(cfg config, info containerInfo, c container) containerInfo 
 		info.description = "(none)"
 	}
 	info.modules = strings.Join(c.modules, " ")
+	if c.gpu != "" {
+		info.gpu = "NVIDIA (" + c.gpu + ")"
+		if c.otherMachine {
+			info.gpu += ", none found on this machine"
+		}
+	}
 	info.init = c.init
 	if problem := initProblem(cfg, c.init); problem != "" {
 		info.init += " (" + problem + ")"
@@ -114,12 +121,18 @@ func newInfoCommand() *cobra.Command {
 				return err
 			}
 			if info.module {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(),
-					"%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n",
-					"Name:", info.name, "Catalog:", info.catalog, "Description:", info.description,
-					"Categories:", info.categories, "Modules:", info.modules, "Init:", info.init,
-					"Load:", info.load, "Run:", info.run)
-				return err
+				rows := [][2]string{{"Name:", info.name}, {"Catalog:", info.catalog}, {"Description:", info.description},
+					{"Categories:", info.categories}, {"Modules:", info.modules}, {"GPU:", info.gpu}, {"Init:", info.init},
+					{"Load:", info.load}, {"Run:", info.run}}
+				for _, r := range rows {
+					if r[0] == "GPU:" && r[1] == "" {
+						continue
+					}
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%-13s%s\n", r[0], r[1]); err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(),
 				"%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n",

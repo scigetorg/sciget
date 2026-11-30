@@ -170,3 +170,18 @@ func checkHostPath(p string) error {
 	}
 	return nil
 }
+
+// checkGlobPath checks p as checkHostPath does, and that each of its
+// elements is a valid pattern: path.Match checks the whole of one, which
+// filepath.Glob would not.
+func checkGlobPath(p string) error {
+	if err := checkHostPath(p); err != nil {
+		return err
+	}
+	for _, elem := range strings.Split(p, "/") {
+		if _, err := path.Match(elem, ""); err != nil {
+			return errors.New("is not a valid pattern")
+		}
+	}
+	return nil
+}
