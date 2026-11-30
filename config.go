@@ -372,17 +372,22 @@ func writeSystemFile(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		err = os.MkdirAll(dir, 0o755)
-		if err == nil {
-			err = os.Chmod(dir, 0o755)
-		}
-		if err != nil {
-			return systemWriteError(err)
-		}
+	if err := makeSystemDir(filepath.Dir(path)); err != nil {
+		return systemWriteError(err)
 	}
 	return systemWriteError(writeFileAtomic(path, string(data)+"\n"))
+}
+
+// makeSystemDir creates the system folder dir if it is missing, readable
+// by everyone, whatever root's umask.
+func makeSystemDir(dir string) error {
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o755)
 }
 
 // systemWriteError adds a hint to a permission error from a --system write.

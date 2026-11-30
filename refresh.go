@@ -77,11 +77,17 @@ type refreshResult struct {
 // client of network_timeout_seconds. One catalog failing does not stop
 // the others. sciget refresh and the TUI both use it.
 func refreshCatalogs() ([]refreshResult, error) {
-	cacheDir, used, err := usedCatalogs()
+	cfg, err := readConfig()
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := readConfig()
+	cacheDir, _, err := cfg.get("cache_dir")
+	if err != nil {
+		return nil, err
+	}
+	unlock := lockCacheShared(filepath.Join(cacheDir, "catalogs.lock"))
+	_, used, err := usedCatalogs()
+	unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -95,9 +101,10 @@ func refreshCatalogs() ([]refreshResult, error) {
 	}
 	client.CheckRedirect = httpsOnly // as the catalog URL itself must be
 	read := onceReader(client, maxSize)
+	started := time.Now() // before the first download, which read may reuse
 	var results []refreshResult
 	for _, cat := range used {
-		changed, empty, err := refreshCatalog(read, cat, cacheDir)
+		changed, empty, err := refreshCatalog(read, cat, cacheDir, started)
 		results = append(results, refreshResult{name: cat.Name, changed: changed, empty: empty, err: err})
 	}
 	return results, nil
@@ -118,11 +125,13 @@ func newHTTPClient(cfg config) (*http.Client, error) {
 // copy in cat's folder in cacheDir, replaces it there: catalog.json, then
 // apps.json. An empty catalog's apps list is {}. It reports whether it
 // replaced either and whether the catalog is empty. A failed download
-// leaves the copy as it was; a failed write leaves an incomplete marker
-// until a refresh succeeds. Each success also writes the URL to the
-// folder's url file. It writes under the catalog cache lock, and not at
-// all once no catalog listed keeps its copy in that folder.
-func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog, cacheDir string) (changed, empty bool, err error) {
+// leaves the copy as it was; a failed write after a file was replaced
+// leaves an incomplete marker until a refresh succeeds. Each success also
+// writes the URL to the folder's url file, dated started, when the
+// downloads began. It writes under the catalog cache lock, and not at all
+// once no catalog listed keeps its copy in that folder, or when a refresh
+// that started later has written it.
+func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog, cacheDir string, started time.Time) (changed, empty bool, err error) {
 	data, base, err := read(cat.URL)
 	if err != nil {
 		return false, false, err
@@ -181,17 +190,26 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 	if !slices.ContainsFunc(catalogs, func(c catalog) bool { return c.URL != "" && c.dir(cacheDir) == dir }) {
 		return false, empty, nil // removed during the download
 	}
+	urlFile := filepath.Join(dir, "url")
+	if info, err := os.Stat(urlFile); err == nil && info.ModTime().After(started) {
+		return false, empty, nil // a later refresh's data is newer
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, false, fmt.Errorf("writing catalog: %w", err)
 	}
 	// 0o600, as catalogs.json: a query string may carry a token.
-	if err := os.WriteFile(filepath.Join(dir, "url"), []byte(cat.URL+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(urlFile, []byte(cat.URL+"\n"), 0o600); err != nil {
+		return false, false, fmt.Errorf("writing catalog: %w", err)
+	}
+	if err := os.Chtimes(urlFile, started, started); err != nil {
 		return false, false, fmt.Errorf("writing catalog: %w", err)
 	}
 	// The two files are not replaced as one: if the second write fails, the
 	// marker stays and the next refresh puts it right. The catalog JSON goes
 	// first, since it says how to read the apps list.
 	marker := filepath.Join(dir, "incomplete")
+	_, err = os.Stat(marker)
+	hadMarker := err == nil
 	for _, file := range []struct {
 		name string
 		data []byte
@@ -207,6 +225,9 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 			}
 		}
 		if err := writeCatalog(path, file.data, file.mode); err != nil {
+			if !changed && !hadMarker {
+				os.Remove(marker) // nothing was replaced
+			}
 			return changed, empty, fmt.Errorf("writing catalog: %w", err)
 		}
 		changed = true

@@ -168,13 +168,22 @@ func readCatalogFile(system bool) (catalogFile, error) {
 	return catalogFile{path: l.userPath, catalogs: l.user, layers: l}, nil
 }
 
-// lockCatalogFile waits for the catalog cache lock, then reads the file a
-// command changes, as readCatalogFile does. The caller releases the lock.
-// The system file needs no lock: it is replaced by renaming, and a system
-// change deletes no cache folder.
+// lockCatalogFile waits for the lock on the file a command changes, then
+// reads it, as readCatalogFile does. The caller releases the lock, which
+// may be released twice. The user's file takes the catalog cache lock; the
+// system file a lock beside it, since a system change deletes no cache
+// folder.
 func lockCatalogFile(system bool) (catalogFile, func(), error) {
 	unlock := func() {}
-	if !system {
+	if path := systemPath("catalogs.lock"); system && path != "" {
+		err := makeSystemDir(filepath.Dir(path))
+		if err == nil {
+			unlock, err = lockCacheExclusive(path)
+		}
+		if err != nil {
+			return catalogFile{}, nil, systemWriteError(fmt.Errorf("locking the system catalogs: %w", err))
+		}
+	} else if !system {
 		cfg, err := readConfig()
 		if err != nil {
 			return catalogFile{}, nil, err
@@ -282,6 +291,7 @@ func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
 			return fmt.Errorf("removing catalog cache: %w", err)
 		}
 	}
+	unlock() // a slow reader of w must not hold up the cache
 
 	slices.Sort(same)
 	for _, name := range same {
@@ -394,6 +404,7 @@ func removeCatalog(w io.Writer, name string, system bool) error {
 			return fmt.Errorf("removing catalog cache: %w", err)
 		}
 	}
+	unlock()
 	_, err = fmt.Fprintf(w, "Catalog %q removed.\n", name)
 	return err
 }
@@ -421,6 +432,7 @@ func useCatalog(w io.Writer, name string, use, last, system bool) error {
 		if err := f.write(); err != nil {
 			return err
 		}
+		unlock()
 		return printUse(w, name, use, "")
 	}
 	if i < 0 || f.catalogs[i].URL == "" {
@@ -436,6 +448,7 @@ func useCatalog(w io.Writer, name string, use, last, system bool) error {
 	if err := f.write(); err != nil {
 		return err
 	}
+	unlock()
 	return printUse(w, name, use, " at the "+topOrBottom(last))
 }
 
@@ -472,7 +485,17 @@ func completeCatalogNames(cmd *cobra.Command, args []string, toComplete string) 
 		}
 		catalogs = list
 	} else {
+		cfg, err := readConfig()
+		if err != nil {
+			return nil, cobra.ShellCompDirectiveError
+		}
+		cacheDir, _, err := cfg.get("cache_dir")
+		if err != nil {
+			return nil, cobra.ShellCompDirectiveError
+		}
+		unlock := lockCacheShared(filepath.Join(cacheDir, "catalogs.lock"))
 		l, err := readCatalogLayers()
+		unlock()
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveError
 		}

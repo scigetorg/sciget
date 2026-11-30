@@ -96,10 +96,11 @@ func readContainers(catalogName string) ([]container, error) {
 	unlock := lockCacheShared(filepath.Join(cacheDir, "catalogs.lock"))
 	defer unlock()
 	var used []catalog
+	// The cache_dir locked, should the config change meanwhile.
 	if catalogName == "" {
-		cacheDir, used, err = usedCatalogs()
+		_, used, err = usedCatalogs()
 	} else {
-		cacheDir, used, err = namedCatalog(catalogName)
+		_, used, err = namedCatalog(catalogName)
 	}
 	if err != nil {
 		return nil, err

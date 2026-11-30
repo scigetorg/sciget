@@ -55,8 +55,6 @@ func TestLockCatalogs(t *testing.T) {
 			cached: true, wait: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			setConfigHome(t, t.TempDir())
-			setCacheHome(t, t.TempDir())
 			cat := catalog{Name: "neuro", URL: writeLocalCatalog(t), Use: true}
 			cacheDir := registerCatalog(t, cat)
 			if tt.cached {
@@ -89,7 +87,13 @@ func TestLockCatalogs(t *testing.T) {
 				code = run(args, &out, &out)
 				close(done)
 			})
-			if waited := !closedWithin(done, 100*time.Millisecond); waited != tt.wait {
+			// Long enough that a command that does not wait finishes even on
+			// a loaded machine; short for one that must wait.
+			limit := 5 * time.Second
+			if tt.wait {
+				limit = 100 * time.Millisecond
+			}
+			if waited := !closedWithin(done, limit); waited != tt.wait {
 				t.Errorf("waited for the holder = %v, want %v", waited, tt.wait)
 			}
 			unlock()
@@ -144,7 +148,7 @@ func TestRefreshCatalogLock(t *testing.T) {
 				}
 				return read(link)
 			}
-			changed, _, err := refreshCatalog(during, cat, cacheDir)
+			changed, _, err := refreshCatalog(during, cat, cacheDir, time.Now())
 			if err != nil || changed != tt.wantChanged {
 				t.Errorf("changed, error = %v, %v; want %v, nil", changed, err, tt.wantChanged)
 			}

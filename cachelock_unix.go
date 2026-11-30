@@ -7,14 +7,18 @@ import (
 	"syscall"
 )
 
-// lockCacheShared waits for a shared lock on the file at path and returns
-// its release. A missing file, or a filesystem without flock, means no lock.
+// lockCacheShared waits for a shared lock on the file at path, creating
+// it where it can, and returns its release. A file it cannot open, or a
+// filesystem without flock, means no lock.
 func lockCacheShared(path string) func() {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		f, err = os.Open(path)
+	}
 	if err != nil {
 		return func() {}
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_SH) != nil {
+	if flock(f, syscall.LOCK_SH) != nil {
 		f.Close()
 		return func() {}
 	}
@@ -25,4 +29,15 @@ func lockCacheShared(path string) func() {
 // creating it, and returns its release.
 func lockCacheExclusive(path string) (func(), error) {
 	return lockEdit(path)
+}
+
+// flock applies the lock how to f, trying again when a signal interrupts
+// the wait.
+func flock(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if err != syscall.EINTR {
+			return err
+		}
+	}
 }
