@@ -111,6 +111,8 @@ func TestRun(t *testing.T) {
 	const labCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20240101"}}}}`
 	const labCatalogJSONApps = `{"eeg": {"apps": {"eeg 1.0": {"version": "20240101"}}}}`
 	const fslCatalogJSONApps = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905"}}}}`
+	fslTool := sessionTool{Catalog: "neuroimaging", Name: "fsl/6.0.3", Commands: []string{"bet", "flirt"}}
+	antsTool := sessionTool{Catalog: "neuroimaging", Name: "ants/2.5", Commands: []string{"bet"}}
 	const hiddenCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "show_in_applist": false}}}}`
 	const armCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "aarch64"}}}}`
 	mirrorURL := exampleURL("mirror")
@@ -215,6 +217,8 @@ func TestRun(t *testing.T) {
 		cached           map[string]string // files written under cache_dir
 		sessionStatus    int               // the status a session's shell returns
 		wantSession      []string          // the commands in a session's current folder, when set
+		session          []sessionTool     // run inside a session holding these tools
+		wantTools        []string          // the session's tools afterwards, when set
 		wantExec         []string          // argv handed to Apptainer, when set; <store> and <cwd> stand for those paths
 		wantConfig       string            // the config file afterwards, when set
 		wantList         []catalog         // catalogs.json afterwards, when set
@@ -360,6 +364,30 @@ func TestRun(t *testing.T) {
 		{name: "a session with no tools", args: []string{"shell"}, env: map[string]string{"SHELL": "/bin/sh"},
 			catalogs: neuroimaging, wantSession: []string{},
 			wantStderr: "sciget session: no tools yet. Add more: sciget add <tool/version>. Type exit to return.\n"},
+		{name: "session list in a session", args: []string{"session", "list"}, session: []sessionTool{fslTool, antsTool},
+			wantStdout: "fsl/6.0.3\tneuroimaging\t2\nants/2.5\tneuroimaging\t1\n"},
+		{name: "session list with no tools", args: []string{"session"}, session: []sessionTool{},
+			wantStdout: "No tools in this session. Add one with: sciget add <tool/version>\n"},
+		{name: "session which", args: []string{"session", "which", "bet"}, session: []sessionTool{fslTool, antsTool},
+			wantStdout: "bet: ants/2.5 (catalog neuroimaging)\n  hides fsl/6.0.3 (catalog neuroimaging)\n"},
+		{name: "session which of no tool's command", args: []string{"session", "which", "ls"}, session: []sessionTool{fslTool}, wantCode: 1,
+			wantStderr: "sciget: no tool in this session provides ls\n"},
+		{name: "session remove from the middle", args: []string{"session", "remove", "fsl"}, session: []sessionTool{fslTool, antsTool},
+			wantTools: []string{"ants/2.5"}, wantSession: []string{"bet"}, wantStderr: "Removed fsl/6.0.3\n"},
+		{name: "session remove of a tool not loaded", args: []string{"session", "remove", "fsl", "afni"}, session: []sessionTool{fslTool},
+			wantCode: 1, wantTools: []string{"fsl/6.0.3"}, wantStderr: "sciget: afni is not loaded in this session; see: sciget session list\n"},
+		{name: "session clear", args: []string{"session", "clear"}, session: []sessionTool{fslTool, antsTool},
+			wantTools: []string{}, wantSession: []string{}, wantStderr: "Removed fsl/6.0.3\nRemoved ants/2.5\n"},
+		{name: "add in a session", args: []string{"add", "fsl/6.0.3"}, session: []sessionTool{antsTool},
+			catalogs: neuroimaging, stored: []string{fslStored},
+			cached:    map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt"]}`},
+			wantTools: []string{"ants/2.5", "fsl/6.0.3"}, wantSession: []string{"bet", "flirt"},
+			wantStderr: "Added fsl/6.0.3: 2 commands\nNote: fsl/6.0.3 now provides bet instead of ants/2.5\n"},
+		{name: "session add of a tool loaded exactly needs nothing", args: []string{"session", "add", "fsl/6.0.3"}, session: []sessionTool{fslTool},
+			catalogs: neuroimaging, wantTools: []string{"fsl/6.0.3"}, wantStderr: "fsl/6.0.3 is already loaded\n"},
+		{name: "add of a module entry in a session", args: []string{"add", "gromacs/2025.2"}, session: []sessionTool{fslTool},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantTools: []string{"fsl/6.0.3"}, wantStderrHas: "is a module, which a session cannot hold"},
 		{name: "session list outside a session", args: []string{"session"},
 			wantStdout: "Not in a sciget session. Start one with: sciget shell <tool/version>...\n"},
 		{name: "add outside a session", args: []string{"add", "fsl/6.0.3"}, wantCode: 1,
@@ -1171,8 +1199,39 @@ func TestRun(t *testing.T) {
 					t.Fatalf("%q exited %d: %s", args, code, out.String())
 				}
 			}
+			sessionDir := ""
+			if tt.session != nil {
+				sessionDir = filepath.Join(cacheDir, "sessions", sessionPrefix()+"t")
+				if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				st := sessionState{Vars: map[string]sessionVar{}, Tools: tt.session}
+				if err := rebuildSession(sessionDir, &st, "/sciget", io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SCIGET_SESSION", sessionDir)
+				t.Setenv("SCIGET_APPLIED", "1")
+			}
 			var stdout, stderr bytes.Buffer
 			code := run(tt.args, &stdout, &stderr)
+			if sessionDir != "" {
+				if entries, err := os.ReadDir(filepath.Join(sessionDir, "current")); err == nil {
+					session = []string{}
+					for _, e := range entries {
+						session = append(session, e.Name())
+					}
+				}
+				if tt.wantTools != nil {
+					st, err := readSession(sessionDir)
+					var names []string
+					for _, tool := range st.Tools {
+						names = append(names, tool.Name)
+					}
+					if err != nil || !slices.Equal(names, tt.wantTools) {
+						t.Errorf("session tools %q, %v; want %q", names, err, tt.wantTools)
+					}
+				}
+			}
 			if tt.wantSession != nil && !slices.Equal(session, tt.wantSession) {
 				t.Errorf("session commands = %q, want %q", session, tt.wantSession)
 			}

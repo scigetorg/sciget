@@ -35,7 +35,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // exitCode prints err to stderr and returns 0 on success, 2 for a usage
-// error and 1 for any other failure.
+// error, a session shell's own status for an exitStatus (printing nothing),
+// and 1 for any other failure.
 func exitCode(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0

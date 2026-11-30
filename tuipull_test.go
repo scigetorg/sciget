@@ -179,3 +179,37 @@ func TestTUIPull(t *testing.T) {
 		}
 	})
 }
+
+func TestStaging(t *testing.T) {
+	press := func(m *model, kind string) {
+		t.Helper()
+		i := slices.Index(buttonKinds(*m), kind)
+		if i < 0 {
+			t.Fatalf("no %s button in %v", kind, buttonKinds(*m))
+		}
+		m.press(i)
+	}
+	t.Run("a staged version of the same tool is replaced", func(t *testing.T) {
+		m := testModel(t, 160, 45, tuiContainers)
+		m.selectName("fsl", "6.0.7")
+		m.locFor, m.location = "fsl/6.0.7", onHere+" (downloaded)"
+		m.staged = []string{"fsl/6.0.3", "itksnap/4.4.0"}
+		press(&m, "stage")
+		if want := []string{"itksnap/4.4.0", "fsl/6.0.7"}; !slices.Equal(m.staged, want) {
+			t.Errorf("staged %q, want %q", m.staged, want)
+		}
+		press(&m, "stage") // now Remove from session
+		press(&m, "clear")
+		if len(m.staged) != 0 {
+			t.Errorf("staged %q after Clear", m.staged)
+		}
+	})
+	t.Run("a refresh drops names no longer offered", func(t *testing.T) {
+		m := testModel(t, 160, 45, tuiContainers)
+		m.staged = []string{"fsl/6.0.3", "gone/1", "hidden/1"}
+		m.setContainers(tuiContainers, nil)
+		if want := []string{"fsl/6.0.3"}; !slices.Equal(m.staged, want) {
+			t.Errorf("staged %q, want %q", m.staged, want)
+		}
+	})
+}

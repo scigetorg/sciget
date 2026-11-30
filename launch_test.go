@@ -166,16 +166,21 @@ func TestShellRun(t *testing.T) {
 		name       string
 		script     string
 		check      time.Duration
+		ready      bool
 		wantErr    error
 		wantPrompt bool
 	}{
 		{name: "clean exit", script: "exit 0", check: time.Minute},
 		{name: "quick failure pauses", script: "exit 3", check: time.Minute, wantErr: quickFailure{code: 3}, wantPrompt: true},
 		{name: "a later failure is a normal session", script: "exit 3", wantErr: &exec.ExitError{}},
+		{name: "a session that started ends normally, however soon", script: `: > "$SCIGET_SHELL_READY"; exit 3`,
+			check: time.Minute, ready: true, wantErr: &exec.ExitError{}},
+		{name: "a session that never started pauses", script: "exit 3", check: time.Minute, ready: true,
+			wantErr: quickFailure{code: 3}, wantPrompt: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr strings.Builder
-			r := &shellRun{cmd: exec.Command("/bin/sh", "-c", tt.script), name: "fsl/6.0.3", check: tt.check}
+			r := &shellRun{cmd: exec.Command("/bin/sh", "-c", tt.script), name: "fsl/6.0.3", check: tt.check, ready: tt.ready}
 			r.SetStdin(strings.NewReader("\n"))
 			r.SetStdout(io.Discard)
 			r.SetStderr(&stderr)

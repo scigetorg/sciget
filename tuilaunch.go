@@ -93,16 +93,13 @@ func (m *model) launch(i int) tea.Cmd {
 			// The TUI lists only the winning copy of a name, so names suffice.
 			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+" and "+strings.Join(others, ", ")+"…"
 			l.argv = append(append([]string{m.s.self, "shell", "--"}, others...), c.name())
-			run.ready = filepath.Join(os.TempDir(), fmt.Sprintf("sciget-ready-%d-%d", os.Getpid(), l.id))
+			run.ready = true
 		default:
 			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+"…"
 			l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
-			run.ready = filepath.Join(os.TempDir(), fmt.Sprintf("sciget-ready-%d-%d", os.Getpid(), l.id))
+			run.ready = true
 		}
 		run.cmd = exec.Command(l.argv[0], l.argv[1:]...)
-		if run.ready != "" {
-			run.cmd.Env = append(os.Environ(), "SCIGET_SHELL_READY="+run.ready)
-		}
 		m.launches = append([]launch{l}, m.launches...)
 		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
 	}

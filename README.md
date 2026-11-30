@@ -202,9 +202,12 @@ removed, unless you changed it yourself. The prompt shows the newest tool
 gone, though a job you started in the background keeps its commands until
 it ends.
 
-Sessions work in bash, zsh and sh (dash, ksh); with another shell sciget
-starts bash. They need no Lmod: `module load` works in a session as usual,
-but session tools are not in `module list`. sciget runs no code it builds
+Sessions work on Linux and macOS, in bash, zsh and sh (dash, ksh); with
+another shell sciget starts bash. In sh, a change applies when `sciget`
+itself runs; bash and zsh also apply one made elsewhere (by the TUI or a
+script) at the next prompt. `suspend` does not work in a session. They need
+no Lmod: `module load` works in a session as usual, but session tools are
+not in `module list`. sciget runs no code it builds
 into your shell: one fixed function reads the session's changes as data.
 `sciget shell --container fsl/6.0.7.8` opens a shell inside the container
 instead.

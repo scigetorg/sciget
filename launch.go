@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -135,7 +136,7 @@ type shellRun struct {
 	cmd   *exec.Cmd
 	name  string
 	check time.Duration
-	ready string // a file a session's shell creates once started, when set
+	ready bool // the shell is a session's, which says when it has started
 }
 
 func (r *shellRun) SetStdin(in io.Reader)   { r.cmd.Stdin = in }
@@ -143,17 +144,27 @@ func (r *shellRun) SetStdout(out io.Writer) { r.cmd.Stdout = out }
 func (r *shellRun) SetStderr(out io.Writer) { r.cmd.Stderr = out }
 
 func (r *shellRun) Run() error {
+	ready := ""
+	if r.ready {
+		// A private folder, so no one else can place the file.
+		dir, err := os.MkdirTemp("", "sciget-ready-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		ready = filepath.Join(dir, "ready")
+		r.cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "SCIGET_SHELL_READY=") })
+		r.cmd.Env = append(r.cmd.Env, "SCIGET_SHELL_READY="+ready)
+	}
 	started := time.Now()
 	err := r.cmd.Run()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || time.Since(started) >= r.check {
 		return err
 	}
-	if r.ready != "" {
+	if ready != "" {
 		// A session that started has ended normally, however soon.
-		_, statErr := os.Stat(r.ready)
-		os.Remove(r.ready)
-		if statErr == nil {
+		if _, statErr := os.Stat(ready); statErr == nil {
 			return err
 		}
 	}

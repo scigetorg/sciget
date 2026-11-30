@@ -105,7 +105,8 @@ func (m *model) press(i int) tea.Cmd {
 		if i := slices.Index(m.staged, c.name()); i >= 0 {
 			m.staged = slices.Delete(m.staged, i, i+1)
 		} else {
-			m.staged = append(m.staged, c.name())
+			// One version of a tool: a session holds no more.
+			m.staged = append(m.stagedWithout(c), c.name())
 		}
 		return nil
 	case "clear":

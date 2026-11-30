@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -25,7 +26,8 @@ func newShellCommand() *cobra.Command {
 			if container && len(args) > 0 {
 				return nil, cobra.ShellCompDirectiveNoFileComp
 			}
-			return completeUsedNames(cmd, toComplete, false)
+			// Only a lone name may be a module entry.
+			return completeUsedNames(cmd, toComplete, container || len(args) > 0)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if container {
@@ -109,24 +111,25 @@ func newAddCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir, err := currentSession(cfg)
+			dir, err := sessionFolder(cfg)
 			if err != nil {
 				return err
-			}
-			if dir == "" {
-				return errNotInSession
 			}
 			catalogName, err := catalogFlag(cmd)
 			if err != nil {
 				return err
 			}
 			stderr := cmd.ErrOrStderr()
-			tools, err := prepareTools(cfg, args, catalogName, stderr)
+			st, err := readSession(dir)
 			if err != nil {
 				return err
 			}
-			return editSession(dir, stderr, func(st *sessionState) error {
-				addTools(st, tools, stderr)
+			tools, err := prepareTools(cfg, args, catalogName, st.Tools, stderr)
+			if err != nil {
+				return err
+			}
+			return editSession(dir, stderr, func(st *sessionState, w io.Writer) error {
+				addTools(st, tools, w)
 				return nil
 			})
 		},
@@ -163,8 +166,8 @@ func newSessionCommand() *cobra.Command {
 		},
 		ValidArgsFunction: completeSessionTools,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return changeSession(cmd, func(st *sessionState) error {
-				return removeTools(st, args, cmd.ErrOrStderr())
+			return changeSession(cmd, func(st *sessionState, w io.Writer) error {
+				return removeTools(st, args, w)
 			})
 		},
 	})
@@ -173,9 +176,9 @@ func newSessionCommand() *cobra.Command {
 		Short: "Remove every tool from this session",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return changeSession(cmd, func(st *sessionState) error {
+			return changeSession(cmd, func(st *sessionState, w io.Writer) error {
 				for _, t := range st.Tools {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Removed %s\n", t.Name)
+					fmt.Fprintf(w, "Removed %s\n", t.Name)
 				}
 				st.Tools = nil
 				return nil
@@ -186,6 +189,22 @@ func newSessionCommand() *cobra.Command {
 		Use:   "which <command>",
 		Short: "Show which tool in this session provides a command",
 		Args:  exactArgs(1),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+			st, err := openSession()
+			if len(args) > 0 || err != nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			var names []string
+			for _, t := range st.Tools {
+				for _, name := range t.Commands {
+					if strings.HasPrefix(name, toComplete) && !slices.Contains(names, name) {
+						names = append(names, name)
+					}
+				}
+			}
+			slices.Sort(names)
+			return names, cobra.ShellCompDirectiveNoFileComp
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := openSession()
 			if err != nil {
@@ -213,35 +232,38 @@ func newSessionCommand() *cobra.Command {
 	return cmd
 }
 
-// openSession returns the state of the session this process runs in, or
+// sessionFolder returns the folder of the session this process runs in, or
 // errNotInSession.
+func sessionFolder(cfg config) (string, error) {
+	dir, err := currentSession(cfg)
+	if err == nil && dir == "" {
+		err = errNotInSession
+	}
+	return dir, err
+}
+
+// openSession returns the state of the session this process runs in.
 func openSession() (sessionState, error) {
 	cfg, err := readConfig()
 	if err != nil {
 		return sessionState{}, err
 	}
-	dir, err := currentSession(cfg)
+	dir, err := sessionFolder(cfg)
 	if err != nil {
 		return sessionState{}, err
-	}
-	if dir == "" {
-		return sessionState{}, errNotInSession
 	}
 	return readSession(dir)
 }
 
 // changeSession applies change to the session this process runs in.
-func changeSession(cmd *cobra.Command, change func(st *sessionState) error) error {
+func changeSession(cmd *cobra.Command, change func(st *sessionState, w io.Writer) error) error {
 	cfg, err := readConfig()
 	if err != nil {
 		return err
 	}
-	dir, err := currentSession(cfg)
+	dir, err := sessionFolder(cfg)
 	if err != nil {
 		return err
-	}
-	if dir == "" {
-		return errNotInSession
 	}
 	return editSession(dir, cmd.ErrOrStderr(), change)
 }

@@ -235,6 +235,10 @@ func (m *model) setContainers(containers []container, err error) {
 	}
 	slices.Sort(m.categories[1:])
 	m.cat = max(0, slices.Index(m.categories, category))
+	// A staged name the catalogs no longer offer as a container is dropped.
+	m.staged = slices.DeleteFunc(m.staged, func(name string) bool {
+		return !slices.ContainsFunc(m.visible, func(c container) bool { return c.name() == name && len(c.modules) == 0 })
+	})
 	m.filter()
 	m.selectName(tool, version)
 }

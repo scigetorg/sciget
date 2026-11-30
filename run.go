@@ -405,7 +405,7 @@ func newApptainerCommand() *cobra.Command {
 }
 
 // newApptainerVerbCommand builds an exec or shell command with shared launch
-// checks: the public "sciget exec|shell" and the hidden "sciget apptainer
+// checks: the public "sciget exec" and the hidden "sciget apptainer
 // exec|shell" that scicontainers' launchers call.
 func newApptainerVerbCommand(verb string) *cobra.Command {
 	var dryRun bool

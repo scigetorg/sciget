@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 )
@@ -33,15 +34,29 @@ func lockEdit(path string) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-// unheld reports whether no process holds the lock at path, or there is no
-// lock file.
-func unheld(path string) bool {
-	f, err := os.Open(path)
+// removeUnheld removes the session folder dir unless a process holds its
+// lock, holding the lock itself while it removes. A folder with no lock file
+// never started a shell.
+func removeUnheld(dir string) {
+	// Open for writing: over NFS an exclusive lock needs it.
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		os.RemoveAll(dir)
+		return
+	}
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return
 	}
 	defer f.Close()
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		os.RemoveAll(dir)
+	}
+}
+
+// ownedByUser reports whether this user owns the file info describes.
+func ownedByUser(info fs.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Getuid()
 }
 
 // runSessionShell runs the shell at path in this terminal and waits. The
@@ -55,8 +70,8 @@ func runSessionShell(path string, argv, env []string, lock *os.File) error {
 	cmd := &exec.Cmd{Path: path, Args: argv, Env: env, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, ExtraFiles: extra}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(signals)
 	if err := cmd.Start(); err != nil {
+		signal.Stop(signals)
 		return err
 	}
 	var wg sync.WaitGroup
