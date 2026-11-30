@@ -22,7 +22,7 @@ import (
 // selected container; while a question is asked, or the container is
 // downloading, they answer it or cancel.
 type button struct {
-	kind           string // "terminal", "container", "gui", "stage", "clear", "install", "always", "yes", "no" or "cancel"
+	kind           string // "terminal", "container", "gui", "stage", "clear", "install", "about", "always", "yes", "no" or "cancel"
 	label, caption string
 	col            color.Color
 	entry          int // a gui button's entry
@@ -82,7 +82,7 @@ func (m model) buttons() []button {
 	if len(c.mirrors) > 0 && (missing || older) || noModule && strings.HasPrefix(m.location, onHere) && !older {
 		bs = append(bs, button{kind: "install", label: "▼  Install", caption: "download if needed, and make its module", col: m.th.accent.GetForeground()})
 	}
-	return bs
+	return append(bs, button{kind: "about", label: "≡  About & commands", caption: "README, commands, licence and DOI", col: m.th.text.GetForeground()})
 }
 
 // press does what button i of the selected container does.
@@ -112,6 +112,8 @@ func (m *model) press(i int) tea.Cmd {
 	case "clear":
 		m.staged = nil
 		return nil
+	case "about":
+		return m.openAbout()
 	case "cancel":
 		if p := m.pullOf(c.name()); p != nil {
 			p.cancel()

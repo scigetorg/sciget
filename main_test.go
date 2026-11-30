@@ -121,6 +121,7 @@ func TestRun(t *testing.T) {
 	const noneInUse = "sciget: no catalogs in use; run 'sciget catalog use <name>'\n"
 	neuroimaging := []testCatalog{{name: "neuroimaging", apps: fslCatalog}}
 	const fslStored = "fsl_6.0.3_20200905/fsl_6.0.3_20200905.simg"
+	const fslPrompt = "--env 'PS1=[fsl/6.0.3] Apptainer> ' " // a dry run's prompt argument
 	const gromacsCatalog = `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`
 	const gromacsStored = "gromacs_2025.2_20250101/gromacs_2025.2_20250101.simg"
 	const moduleApps = `[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics", "categories": ["chemistry"],
@@ -288,22 +289,22 @@ func TestRun(t *testing.T) {
 			wantExec: []string{"/bin/sh", "--silent", "exec", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored, "bet", "--help"}},
 		{name: "apptainer shell", args: []string{"apptainer", "shell", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
-			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored}},
+			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "--env", "PS1=[fsl/6.0.3] Apptainer> ", "<store>/" + fslStored}},
 		{name: "apptainer dry run", args: []string{"apptainer", "exec", "--dry-run", "fsl/6.0.3", "bet", "", "it's"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet '' 'it'\\''s'\n"},
 		{name: "apptainer dry run with display and extra args", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--writable-tmpfs"]}`,
 			stored: []string{fslStored}, env: map[string]string{"DISPLAY": ":1"},
-			wantStdout: "/bin/sh --silent shell --cleanenv --env DISPLAY=:1 --pwd <cwd> --writable-tmpfs <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --env DISPLAY=:1 --pwd <cwd> --writable-tmpfs " + fslPrompt + "<store>/" + fslStored + "\n"},
 		{name: "apptainer catalog args", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fuseCatalog}}, config: `{"apptainer_path": "/bin/sh"}`,
 			stored:     []string{fslStored},
-			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --bind /dev/fuse <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --bind /dev/fuse " + fslPrompt + "<store>/" + fslStored + "\n"},
 		{name: "apptainer catalog args turned off", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fuseCatalog}},
 			config:   `{"apptainer_path": "/bin/sh", "use_catalog_args": false}`, stored: []string{fslStored},
-			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> " + fslPrompt + "<store>/" + fslStored + "\n"},
 		{name: "apptainer exec with overridden settings", args: []string{"apptainer", "exec", "--dry-run", "fsl/6.0.3", "true"},
 			catalogs: neuroimaging, stored: []string{fslStored},
 			config: `{"apptainer_path": "/bin/sh", "apptainer_global_args": ["--debug"],
@@ -315,7 +316,7 @@ func TestRun(t *testing.T) {
 		{name: "apptainer shell with overridden settings", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, stored: []string{fslStored},
 			config:     `{"apptainer_path": "/bin/sh", "apptainer_global_args": [], "apptainer_shell_args": ["--no-home"]}`,
-			wantStdout: "/bin/sh shell --no-home <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh shell --no-home " + fslPrompt + "<store>/" + fslStored + "\n"},
 		{name: "apptainer display with a comma", args: []string{"apptainer", "shell", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			env: map[string]string{"DISPLAY": "a,b"}, wantCode: 1,
@@ -408,7 +409,45 @@ func TestRun(t *testing.T) {
 			wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module, not a container; open it with: sciget shell --catalog eessi gromacs/2025.2\n"},
 		{name: "shell --container", args: []string{"shell", "--container", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
-			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored}},
+			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "--env", "PS1=[fsl/6.0.3] Apptainer> ", "<store>/" + fslStored}},
+		{name: "shell --container dry run names the container in the prompt", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> " + fslPrompt + "<store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to APPTAINERENV_PS1", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			env:        map[string]string{"APPTAINERENV_PS1": "mine> "},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to SINGULARITYENV_PS1", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			env:        map[string]string{"SINGULARITYENV_PS1": "mine> "},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to an empty APPTAINERENV_PS1", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			env:        map[string]string{"APPTAINERENV_PS1": ""},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to an env file", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env-file", "my.env"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env-file my.env <store>/" + fslStored + "\n"},
+		{name: "PS1 in a bind path keeps the prompt", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--bind", "/a,PS1=b"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --bind /a,PS1=b " + fslPrompt + "<store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to configured arguments", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env", "PS1=mine"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env PS1=mine <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to catalog arguments", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--env=A=1,PS1=x"]}}}}`}},
+			config:   `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env=A=1,PS1=x <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to PS1 in apptainer_pass_env", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_pass_env": ["PS1"]}`,
+			stored: []string{fslStored}, env: map[string]string{"PS1": "mine> "},
+			wantStdout: "/bin/sh --silent shell --cleanenv --env 'PS1=mine> ' --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "exec has no prompt", args: []string{"exec", "--dry-run", "fsl/6.0.3", "bet"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet\n"},
 		{name: "exec --catalog runs a shadowed copy", args: []string{"exec", "--dry-run", "--catalog", "neuroimaging", "fsl/6.0.3", "bet"},
 			catalogs: []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
 			config:   `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored, "fsl_6.0.3_20240101/fsl_6.0.3_20240101.simg"},
@@ -1043,6 +1082,11 @@ func TestRun(t *testing.T) {
 			// The placeholders read these; rows set them through env.
 			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "SCIGET_SESSION"} {
 				t.Setenv(k, "")
+			}
+			// Set, even empty, these give the prompt to the caller.
+			for _, k := range []string{"APPTAINERENV_PS1", "SINGULARITYENV_PS1"} {
+				t.Setenv(k, "")
+				os.Unsetenv(k)
 			}
 			for k, v := range tt.env {
 				t.Setenv(k, v)

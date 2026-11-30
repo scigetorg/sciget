@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +87,7 @@ type control int
 // Controls, in focus-ring order; crumbControl takes clicks only.
 const (
 	noControl control = iota
+	helpControl
 	updateControl
 	quitControl
 	searchControl
@@ -177,6 +179,15 @@ type model struct {
 	asking   string     // the container whose pull question the buttons show
 	pulls    []*pullRun // running, oldest first
 	quitting bool       // Quit was confirmed; quit once the pulls have stopped
+
+	overlay      string // "help", "about" or "" for none
+	overlayTop   int    // the first line shown
+	aboutID      int    // the latest About load; replies from older ones are dropped
+	aboutCancel  context.CancelFunc
+	aboutLoading bool
+	aboutList    *commandList // the selected container's, once read
+	aboutErr     error
+	helpCLI      [][2]string // the CLI commands Help lists, read when it opens
 }
 
 func newModel(s tuiSettings, containers []container, loadErr error, st tuiState) model {
@@ -316,7 +327,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.asking = "" // so did the question
 	}
 	cmds := []tea.Cmd{cmd, m.lookUpLocation()}
-	if busy := m.refreshing || m.checking || m.desktopBusy || m.waiting != nil || len(m.pulls) > 0 ||
+	if busy := m.refreshing || m.checking || m.desktopBusy || m.waiting != nil || len(m.pulls) > 0 || m.aboutLoading ||
 		slices.ContainsFunc(m.launches, func(l launch) bool { return l.state == "starting" }); busy && !m.spinning {
 		m.spinning = true
 		cmds = append(cmds, m.spin.Tick)
@@ -339,9 +350,15 @@ func (m *model) keepButton() {
 }
 
 func (m *model) handle(msg tea.Msg) tea.Cmd {
+	if handled, cmd := m.handleOverlay(msg); handled {
+		return cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.layout().tooSmall {
+			m.closeOverlay()
+		}
 	case tea.BackgroundColorMsg:
 		m.dark = msg.IsDark()
 		m.th = newTheme(m.dark)
@@ -369,7 +386,7 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		m.pressed = target{}
 		if msg.Button == tea.MouseLeft && t == pressed && t.ctl != noControl {
 			switch t.ctl {
-			case updateControl, quitControl, clearControl, refreshControl, buttonsControl:
+			case helpControl, updateControl, quitControl, clearControl, refreshControl, buttonsControl:
 				return m.activate(t.ctl, t.index)
 			}
 		}
@@ -402,12 +419,25 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 				return m.launch(w.btn)
 			}
 		}
+	case aboutMsg:
+		if msg.id == m.aboutID {
+			m.aboutLoading, m.aboutCancel = false, nil
+			if msg.err != nil {
+				m.aboutErr = msg.err
+			} else {
+				m.aboutList = &msg.list
+			}
+		}
 	case updateMsg:
 		m.checking, m.updateText = false, msg.text
 	case refreshMsg:
 		m.refreshing = false
 		outcome := refreshOutcome(msg.results, msg.err)
 		m.notice = &outcome
+		reopen := m.overlay == "about"
+		if reopen {
+			m.closeOverlay() // read again below, from the new catalogs
+		}
 		if msg.readErr != nil && m.loadErr == nil {
 			m.notice = &callout{state: "failed", detail: "Couldn't read the catalogs: " + msg.readErr.Error()}
 			return nil
@@ -418,6 +448,9 @@ func (m *model) handle(msg tea.Msg) tea.Cmd {
 		m.waiting = nil // its button may now be another entry
 		if m.loadErr != nil {
 			m.focus = m.emptyControl()
+		}
+		if reopen && m.loadErr == nil {
+			return m.openAbout() // stays closed if nothing is selected
 		}
 	default:
 		// The search's own messages, such as a clipboard read.
@@ -450,6 +483,16 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch key := msg.String(); key {
 	case "esc", "ctrl+c":
 		return m.quitOrWarn()
+	case "f1":
+		if !m.layout().tooSmall {
+			m.openHelp()
+		}
+		return nil
+	case "?":
+		if !m.layout().tooSmall && (m.focus != searchControl || m.search.Value() == "") {
+			m.openHelp()
+			return nil
+		}
 	case "tab", "shift+tab":
 		ring := m.ring()
 		i := slices.Index(ring, m.focus)
@@ -490,11 +533,11 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 func (m model) ring() []control {
 	if m.loadErr != nil {
 		if m.emptyControl() == refreshControl {
-			return []control{updateControl, quitControl, refreshControl}
+			return []control{helpControl, updateControl, quitControl, refreshControl}
 		}
-		return []control{updateControl, quitControl}
+		return []control{helpControl, updateControl, quitControl}
 	}
-	ring := []control{updateControl, quitControl, searchControl}
+	ring := []control{helpControl, updateControl, quitControl, searchControl}
 	if m.search.Value() != "" {
 		ring = append(ring, clearControl)
 	}
@@ -611,6 +654,8 @@ func (m *model) click(mouse tea.Mouse) tea.Cmd {
 // entry. Enter calls it for the focused control.
 func (m *model) activate(c control, index int) tea.Cmd {
 	switch c {
+	case helpControl:
+		m.openHelp()
 	case updateControl:
 		if !m.checking {
 			m.checking = true
@@ -661,6 +706,7 @@ func (m *model) jump(i int) {
 
 // quit saves the state and ends the program.
 func (m *model) quit() tea.Cmd {
+	m.closeOverlay()
 	m.save()
 	return tea.Quit
 }
