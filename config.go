@@ -19,10 +19,11 @@ import (
 
 // configKey is one setting the config file may hold.
 type configKey struct {
-	name  string
-	kind  valueKind
-	check func(value string) error // receives the text form; nil accepts any value of the kind
-	path  bool                     // config set makes a relative value absolute
+	name   string
+	kind   valueKind
+	check  func(value string) error // receives the text form; nil accepts any value of the kind
+	path   bool                     // config set makes a relative value absolute
+	hidden bool                     // left out of completion, the unknown-key hint and, at its default, config list
 }
 
 // valueKind is the JSON type of a setting's value. The zero value is text.
@@ -54,6 +55,9 @@ var configKeys = []configKey{
 	{name: "tmp_target", check: checkBindTarget},
 	{name: "use_catalog_args", kind: boolKind},
 	{name: "arch_from_names", kind: boolKind},
+	{name: "arch_amd64", kind: listKind, check: eachElement(checkArg), hidden: true},
+	{name: "arch_arm64", kind: listKind, check: eachElement(checkArg), hidden: true},
+	{name: "arch_any", kind: listKind, check: eachElement(checkArg), hidden: true},
 	{name: "max_catalog_size", kind: numberKind, check: checkCatalogSize},
 	{name: "display_start_command", kind: listKind, check: eachElement(checkArg)},
 	{name: "display_start_seconds", kind: numberKind, check: checkSeconds},
@@ -397,6 +401,9 @@ func writeConfigList(w io.Writer, c config, terminal bool) error {
 		if err != nil {
 			return err
 		}
+		if key.hidden && source == "default" {
+			continue
+		}
 		fmt.Fprintf(&rows, "%s\t%s\t%s\n", key.name, value, source)
 	}
 	return writeTable(w, terminal, "KEY\tVALUE\tSOURCE\n", rows.String())
@@ -409,7 +416,9 @@ func findConfigKey(name string) (configKey, error) {
 		if key.name == name {
 			return key, nil
 		}
-		names = append(names, key.name)
+		if !key.hidden {
+			names = append(names, key.name)
+		}
 	}
 	return configKey{}, fmt.Errorf("unknown key %q; valid keys: %s", name, strings.Join(names, ", "))
 }

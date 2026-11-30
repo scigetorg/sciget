@@ -76,7 +76,8 @@ func newCatalogCommand() *cobra.Command {
 		Use:   "use <name>",
 		Short: "Use a catalog first",
 		Long: "Use a catalog first, or last with --append. Of the catalogs in use, the first\n" +
-			"listing a name wins. Unlike module use, the change is saved until changed again.\n" +
+			"listing a name for this machine wins, or the first listing it when none does.\n" +
+			"Unlike module use, the change is saved until changed again.\n" +
 			"A system catalog keeps its place, after your own.",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeCatalogNames,

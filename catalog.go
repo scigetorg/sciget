@@ -27,10 +27,11 @@ type container struct {
 	apptainerArgs []string // added to every run; all entries agree
 	categories    []string
 	graphical     bool     // some entry has a graphical command
-	hidden        bool     // every entry is hidden
+	hidden        bool     // every entry is hidden, for another machine or by the catalog
+	otherMachine  bool     // no entry runs on this machine
 	catalog       string   // the name of the catalog it comes from
 	mirrors       []string // the catalog's download URLs, with {file}
-	shadowed      bool     // an earlier catalog in use has the same name
+	shadowed      bool     // another catalog in use provides the same name
 	entries       []entry  // visible entries with a command, in key order
 	published     download // the image's size and SHA-256, if the catalog gives them
 
@@ -77,8 +78,9 @@ type catalogApp struct {
 }
 
 // readContainers returns the containers of every catalog in use, sorted by
-// tool, then version, then catalog order. A container whose name an
-// earlier catalog also has is marked shadowed. A catalog name other than ""
+// tool, then version, then catalog order. Of the copies of a name, the
+// first that runs on this machine wins, or the first when none does; the
+// others are marked shadowed. A catalog name other than ""
 // reads that catalog in use alone, as if it were the only one.
 func readContainers(catalogName string) ([]container, error) {
 	var cacheDir string
@@ -96,19 +98,18 @@ func readContainers(catalogName string) ([]container, error) {
 	if err != nil {
 		return nil, err
 	}
-	archFromNames, err := cfg.getBool("arch_from_names")
+	rule, err := readArchRule(cfg)
 	if err != nil {
 		return nil, err
 	}
 	var all []container
-	seen := map[string]bool{}
 	for _, cat := range used {
 		// The catalog JSON first, since it says how to read the apps list.
 		cj, err := loadCatalogJSON(filepath.Join(cat.dir(cacheDir), "catalog.json"))
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
-		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), cj.Init != "", archFromNames)
+		containers, err := loadCatalog(filepath.Join(cat.dir(cacheDir), "apps.json"), cj.Init != "", rule)
 		if err != nil {
 			return nil, &catalogError{name: cat.Name, err: err}
 		}
@@ -116,10 +117,19 @@ func readContainers(catalogName string) ([]container, error) {
 			c.catalog = cat.Name
 			c.mirrors = cj.DownloadURLs
 			c.init = cj.Init
-			c.shadowed = seen[c.name()]
-			seen[c.name()] = true
 			all = append(all, c)
 		}
+	}
+	// The first copy of a name that runs here wins; when none does, the
+	// first copy. all is still in catalog order here.
+	winner := map[string]int{}
+	for i, c := range all {
+		if j, ok := winner[c.name()]; !ok || all[j].otherMachine && !c.otherMachine {
+			winner[c.name()] = i
+		}
+	}
+	for i := range all {
+		all[i].shadowed = winner[all[i].name()] != i
 	}
 	// A stable sort keeps copies of a name in catalog order.
 	slices.SortStableFunc(all, compareContainers)
@@ -162,13 +172,25 @@ func loadCatalogJSON(path string) (catalogJSON, error) {
 }
 
 // catalogError is why the catalog in use called name could not be read.
-// Its text is err's alone; the TUI uses the name.
+// Its text names the catalog and how to stop using it, except for a
+// catalog not downloaded yet, whose own text says to refresh.
 type catalogError struct {
 	name string
 	err  error
 }
 
-func (e *catalogError) Error() string { return e.err.Error() }
+func (e *catalogError) Error() string {
+	var missing *notDownloadedError
+	if errors.As(e.err, &missing) {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("catalog %q could not be read: %v; %s", e.name, e.err, e.hint())
+}
+
+// hint says how to stop using the catalog, for the CLI and the TUI.
+func (e *catalogError) hint() string {
+	return "to stop using it, run: " + shellJoin([]string{"sciget", "catalog", "unuse", e.name})
+}
 func (e *catalogError) Unwrap() error { return e.err }
 
 // notDownloadedError is a catalog in use whose apps.json, at path, does
@@ -181,8 +203,8 @@ func (e *notDownloadedError) Error() string {
 
 // loadCatalog reads apps.json at path, a module catalog's when modules is
 // set, and returns its containers, sorted by tool and then by version.
-// archFromNames is parseCatalog's.
-func loadCatalog(path string, modules, archFromNames bool) ([]container, error) {
+// rule is parseCatalog's.
+func loadCatalog(path string, modules bool, rule archRule) ([]container, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &notDownloadedError{path: path}
@@ -194,7 +216,7 @@ func loadCatalog(path string, modules, archFromNames bool) ([]container, error) 
 	if modules {
 		containers, err = parseModuleCatalog(data)
 	} else {
-		containers, err = parseCatalog(data, archFromNames)
+		containers, err = parseCatalog(data, rule)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading catalog %s: %w", path, err)
@@ -206,31 +228,76 @@ func loadCatalog(path string, modules, archFromNames bool) ([]container, error) 
 // replace it.
 var hostArch = runtime.GOARCH
 
-// runsHere reports whether an entry built for arch runs on this machine.
-// No arch means any machine; a name it does not know means none.
-func runsHere(arch string) bool {
-	switch strings.ToLower(arch) {
-	case "":
-		return true
-	case "x86_64", "amd64", "x64":
-		return hostArch == "amd64"
-	case "aarch64", "arm64":
-		return hostArch == "arm64"
-	}
-	return false
+// archRule says which catalog entries run on this machine, from the
+// arch_* settings.
+type archRule struct {
+	here      []string // architecture names for this machine
+	other     []string // architecture names for other machines
+	anywhere  []string // names meaning any machine
+	fromNames bool     // read arch words in names when an entry has no architecture
 }
 
-// archWord matches an architecture word set off by the start or end or by
-// anything but a letter or digit, so "ants_arm64" matches and "swarm64"
-// does not.
-var archWord = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(arm64|aarch64|x86_64|amd64|x64)(?:$|[^a-z0-9])`)
+// archLists are the machines with an arch_<name> setting, as Go names them.
+var archLists = []string{"amd64", "arm64"}
 
-// archInName returns the first architecture word in s, or "".
-func archInName(s string) string {
-	if m := archWord.FindStringSubmatch(s); m != nil {
-		return m[1]
+// readArchRule returns the archRule cfg sets for this machine.
+func readArchRule(cfg config) (archRule, error) {
+	var r archRule
+	var err error
+	if r.fromNames, err = cfg.getBool("arch_from_names"); err != nil {
+		return archRule{}, err
 	}
-	return ""
+	if r.anywhere, err = cfg.getList("arch_any"); err != nil {
+		return archRule{}, err
+	}
+	for _, arch := range archLists {
+		names, err := cfg.getList("arch_" + arch)
+		if err != nil {
+			return archRule{}, err
+		}
+		if arch == hostArch {
+			r.here = names
+		} else {
+			r.other = append(r.other, names...)
+		}
+	}
+	return r, nil
+}
+
+// runsHere reports whether an entry runs on this machine. Its architecture,
+// when set, must name this machine or any machine. Without one, and with
+// fromNames, the arch words in names (its tool, key and image, each on its
+// own) must include one for this machine, or there must be none: an entry
+// named for several machines runs on each.
+func (r archRule) runsHere(arch string, names ...string) bool {
+	if arch != "" {
+		is := func(n string) bool { return strings.EqualFold(n, arch) }
+		return slices.ContainsFunc(r.here, is) || slices.ContainsFunc(r.anywhere, is)
+	}
+	inNames := func(word string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return hasWord(name, word) })
+	}
+	return !r.fromNames || slices.ContainsFunc(r.here, inNames) || !slices.ContainsFunc(r.other, inNames)
+}
+
+// hasWord reports whether s holds word, ignoring case, set off by the start
+// or end or by anything but a letter or digit, so "ants_arm64" holds
+// "arm64" and "swarm64" does not.
+func hasWord(s, word string) bool {
+	s, word = strings.ToLower(s), strings.ToLower(word)
+	alphanumeric := func(b byte) bool { return 'a' <= b && b <= 'z' || '0' <= b && b <= '9' }
+	for i := 0; word != ""; {
+		j := strings.Index(s[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		if (start == 0 || !alphanumeric(s[start-1])) && (end == len(s) || !alphanumeric(s[end])) {
+			return true
+		}
+		i = start + 1
+	}
+	return false
 }
 
 // valueOptions are the apptainer_args options whose next word is their
@@ -238,9 +305,9 @@ func archInName(s string) string {
 var valueOptions = []string{"--bind", "-B"}
 
 // parseCatalog returns the containers in data, the JSON of apps.json,
-// sorted by tool and then by version. With archFromNames, an entry without
-// an architecture takes one from an arch word in its tool or key.
-func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
+// sorted by tool and then by version. rule says which entries run on this
+// machine; the others are hidden.
+func parseCatalog(data []byte, rule archRule) ([]container, error) {
 	var tools map[string]catalogTool
 	if err := json.Unmarshal(data, &tools); err != nil {
 		return nil, err
@@ -306,7 +373,7 @@ func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
 			c := byName[tool+"/"+toolVersion]
 			if c == nil {
 				c = &container{tool: tool, version: toolVersion, image: image,
-					buildDate: app.BuildDate, categories: t.Categories, hidden: true,
+					buildDate: app.BuildDate, categories: t.Categories, hidden: true, otherMachine: true,
 					apptainerArgs: app.ApptainerArgs, published: published}
 				byName[c.name()] = c
 			}
@@ -328,11 +395,11 @@ func parseCatalog(data []byte, archFromNames bool) ([]container, error) {
 			if app.Exec != "" {
 				c.graphical = true
 			}
-			arch := app.Architecture
-			if arch == "" && archFromNames {
-				arch = archInName(tool + " " + key + " " + image)
+			if !rule.runsHere(app.Architecture, tool, key, image) {
+				continue
 			}
-			if (app.ShowInApplist == nil || *app.ShowInApplist) && runsHere(arch) {
+			c.otherMachine = false
+			if app.ShowInApplist == nil || *app.ShowInApplist {
 				c.hidden = false
 				if app.Exec != "" {
 					label, _, _ := strings.Cut(key, "-")

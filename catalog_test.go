@@ -22,6 +22,7 @@ func TestLoadCatalog(t *testing.T) {
 		published      download
 		arch           string // the host architecture, when set
 		archFromNames  bool
+		armWords       []string // arch_arm64, when set
 		wantErr        string
 	}{
 		{name: "missing file", wantErr: "no catalog at "},
@@ -191,6 +192,30 @@ func TestLoadCatalog(t *testing.T) {
 		{name: "arch words ignored when arch_from_names is off", arch: "amd64",
 			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`,
 			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 []"}},
+		{name: "architecture any shown", arch: "arm64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "noarch"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "x86-64 names amd64", arch: "amd64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "X86-64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "x86-64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo-x86-64": {"apps": {"demo-x86-64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-x86-64/1.0 demo-x86-64_1.0_1 [] hidden"}},
+		{name: "words for both machines shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo_arm64_x86_64": {"apps": {"demo_arm64_x86_64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_arm64_x86_64/1.0 demo_arm64_x86_64_1.0_1 []"}},
+		{name: "words for both machines shown on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo_x86_64_arm64": {"apps": {"demo_x86_64_arm64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_x86_64_arm64/1.0 demo_x86_64_arm64_1.0_1 []"}},
+		{name: "a word for any machine in a name is no arch word", arch: "amd64", archFromNames: true,
+			json: `{"all_arm64": {"apps": {"all_arm64 1.0": {"version": "1"}}}}`,
+			want: []string{"all_arm64/1.0 all_arm64_1.0_1 [] hidden"}},
+		{name: "an arch word cannot span two names", arch: "amd64", archFromNames: true, armWords: []string{"demo demo"},
+			json: `{"demo": {"apps": {"demo 1.0": {"version": "1"}}}}`,
+			want: []string{"demo/1.0 demo_1.0_1 []"}},
+		{name: "an arch word found after letters that join it", arch: "amd64", archFromNames: true,
+			json: `{"swarm64": {"apps": {"swarm64 1.0": {"version": "1", "image": "swarm64_1.0_arm64"}}}}`,
+			want: []string{"swarm64/1.0_arm64 swarm64_1.0_arm64_1 [] hidden"}},
 		{name: "unknown architecture hidden, even on that machine", arch: "riscv64",
 			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "riscv64"}}}}`,
 			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] hidden"}},
@@ -236,7 +261,15 @@ func TestLoadCatalog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			containers, err := loadCatalog(path, false, tt.archFromNames)
+			rule, err := readArchRule(config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule.fromNames = tt.archFromNames
+			if tt.armWords != nil {
+				rule.other = tt.armWords
+			}
+			containers, err := loadCatalog(path, false, rule)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)

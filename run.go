@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -489,6 +490,13 @@ func completeContainerNames(cmd *cobra.Command, args []string, toComplete string
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
+	return completeUsedNames(cmd, toComplete, false)
+}
+
+// completeUsedNames suggests names from the catalogs cmd uses; with
+// imagesOnly, only containers, for pull and install, which refuse module
+// entries.
+func completeUsedNames(cmd *cobra.Command, toComplete string, imagesOnly bool) ([]string, cobra.ShellCompDirective) {
 	catalogName, err := catalogFlag(cmd)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
@@ -496,6 +504,9 @@ func completeContainerNames(cmd *cobra.Command, args []string, toComplete string
 	containers, err := readContainers(catalogName)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
+	}
+	if imagesOnly {
+		containers = slices.DeleteFunc(containers, func(c container) bool { return len(c.modules) > 0 })
 	}
 	return completeNames(containers, toComplete, false)
 }

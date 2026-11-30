@@ -112,6 +112,7 @@ func TestRun(t *testing.T) {
 	const labCatalogJSONApps = `{"eeg": {"apps": {"eeg 1.0": {"version": "20240101"}}}}`
 	const fslCatalogJSONApps = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905"}}}}`
 	const hiddenCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "show_in_applist": false}}}}`
+	const armCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "aarch64"}}}}`
 	mirrorURL := exampleURL("mirror")
 	labURL := exampleURL("lab")
 	const noCatalogs = "sciget: no catalogs; run 'sciget catalog add <name> <url>'\n"
@@ -189,7 +190,9 @@ func TestRun(t *testing.T) {
 		"lmod_init_roots\t[\"/cvmfs/software.eessi.io\"]\tdefault\n"
 	var keyNames []string
 	for _, key := range configKeys {
-		keyNames = append(keyNames, key.name)
+		if !key.hidden {
+			keyNames = append(keyNames, key.name)
+		}
 	}
 
 	tests := []struct {
@@ -398,6 +401,13 @@ func TestRun(t *testing.T) {
 			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`},
 				{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
 			wantStdout: "gromacs/2025.2\tneuroimaging\t\t\t\ngromacs/2025.2\teessi\tchemistry\t\t(shadowed)\n"},
+		{name: "pull completes no module entries", args: []string{"__complete", "pull", "gromacs/"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: ":4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "install completes containers, not module entries", args: []string{"__complete", "install", ""},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "fsl/\n:6\n", wantStderrHas: "Completion ended with directive"},
 		{name: "module names complete with their description", args: []string{"__complete", "exec", "gromacs/"},
 			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
 			wantStdout: "gromacs/2025.2\tMolecular dynamics\n:4\n", wantStderrHas: "Completion ended with directive"},
@@ -477,9 +487,30 @@ func TestRun(t *testing.T) {
 			args:       []string{"find", "fsl"},
 			catalogs:   []testCatalog{{name: "neuroimaging", apps: fslCatalog}, {name: "mylab", apps: labCatalog}},
 			wantStdout: "fsl/6.0.3\tmylab\t\t\t\nfsl/6.0.3\tneuroimaging\timage registration\tyes\t(shadowed)\n"},
+		{name: "an unreadable catalog's hint", args: []string{"find", "fsl"},
+			catalogs: []testCatalog{{name: "a", apps: `{"epoch": {"apps": {"epoch 1:2.0": {"version": "1"}}}}`}, {name: "neuroimaging", apps: fslCatalog}},
+			wantCode: 1, wantStderrHas: "; to stop using it, run: sciget catalog unuse a\n"},
 		{name: "a hidden copy still shadows", args: []string{"find", "fsl"},
 			catalogs:   []testCatalog{{name: "a", apps: hiddenCatalog}, {name: "neuroimaging", apps: fslCatalog}},
 			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t(shadowed)\n"},
+		{name: "a copy for another machine yields to a hidden one for this machine", args: []string{"info", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "a", apps: armCatalog}, {name: "b", apps: hiddenCatalog}},
+			wantStdoutHas: "Catalog:     b (also in: a, shadowed)\n"},
+		{name: "a copy for another machine yields to one for this machine", args: []string{"info", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "a", apps: armCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdoutHas: "Catalog:     neuroimaging (also in: a, shadowed)\n"},
+		{name: "with no copy for this machine, the first listing wins", args: []string{"find", "--all", "fsl"},
+			catalogs:   []testCatalog{{name: "a", apps: armCatalog}, {name: "b", apps: armCatalog}},
+			wantStdout: "fsl/6.0.3\ta\t\t\t\nfsl/6.0.3\tb\t\t\t(shadowed)\n"},
+		{name: "arch_amd64 can name another spelling", args: []string{"find", "fsl"},
+			catalogs: []testCatalog{{name: "a", apps: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "k8"}}}}`}},
+			config:   `{"arch_amd64": ["k8"]}`, wantStdout: "fsl/6.0.3\ta\t\t\t\n"},
+		{name: "hidden settings are not completed", args: []string{"__complete", "config", "get", "arch_"},
+			wantStdout: "arch_from_names\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "a hidden setting changed from its default is listed", args: []string{"config", "list"},
+			config: `{"arch_any": []}`, wantStdoutHas: "arch_any\t[]\tuser\n"},
+		{name: "a hidden setting can still be read", args: []string{"config", "get", "arch_any"},
+			wantStdout: "[\"any\",\"all\",\"noarch\"]\n"},
 		{name: "find --catalog lists a shadowed copy, with no note", args: []string{"find", "--catalog", "neuroimaging", "fsl"},
 			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
 			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t\n"},

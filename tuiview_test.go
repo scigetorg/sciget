@@ -292,7 +292,8 @@ func TestEmptyMessage(t *testing.T) {
 		{name: "not downloaded", err: &catalogError{name: "neuro", err: &notDownloadedError{path: "/x"}},
 			want: "The catalog neuro hasn't been downloaded yet.", ctl: refreshControl},
 		{name: "broken", err: &catalogError{name: "neuro", err: errNoContainers},
-			want: "The catalog neuro couldn't be read: ", ctl: refreshControl},
+			want: "The catalog neuro couldn't be read: the catalogs in use have no containers to show; " +
+				"to stop using it, run: sciget catalog unuse neuro.", ctl: refreshControl},
 		{name: "no containers", err: errNoContainers, want: "The catalogs in use have no containers", ctl: refreshControl},
 		{name: "escape sequences removed", err: errors.New("build dates \x1b[31m2026\x1b[0m and \x1b]8;;https://x\x07y\x1b]8;;\x07 differ"),
 			want: "build dates 2026 and y differ", ctl: refreshControl},

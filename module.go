@@ -124,26 +124,39 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 	return info, nil
 }
 
-// reservedEnvName reports whether name is a host variable that a
-// container's settings must not change when its module is loaded: one that
-// decides which programs or libraries run, or how the shell starts.
+// reservedEnvName reports whether name, in any case, is a host variable
+// that a container's settings must not change when its module is loaded:
+// one that decides which programs or libraries run, how shells and tools
+// start, or the user's identity, terminal, display, network or files.
 func reservedEnvName(name string) bool {
 	// Any case, since zsh ties lowercase path to PATH.
 	name = strings.ToUpper(name)
-	switch name {
-	case "ENV", "HOME", "SHELL", "ZDOTDIR", "PROMPT", "PROMPT_COMMAND", "PS1", "PS2", "PS3", "PS4":
-		return true
-	}
-	if strings.HasSuffix(name, "PATH") {
-		return true
-	}
-	for _, prefix := range []string{"LD_", "BASH_", "LMOD_", "APPTAINER", "SINGULARITY"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(reservedEnvNames, name) ||
+		slices.ContainsFunc(reservedEnvPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
+		slices.ContainsFunc(reservedEnvSuffixes, func(s string) bool { return strings.HasSuffix(name, s) })
 }
+
+// reservedEnvNames, reservedEnvPrefixes and reservedEnvSuffixes are the
+// names reservedEnvName refuses, in capitals. Every name ending in PATH is
+// a search path, so the suffix covers PATH, MANPATH, MODULEPATH and the like.
+var (
+	reservedEnvNames = []string{
+		"ENV", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "IFS", "PWD", "OLDPWD", "SHLVL",
+		"PS0", "PS1", "PS2", "PS3", "PS4", "PSVAR", "WATCH", "PROMPT", "PROMPT2", "PROMPT3", "PROMPT4",
+		"RPS1", "RPS2", "RPROMPT", "RPROMPT2", "SPROMPT", "PROMPT_COMMAND",
+		"INPUTRC", "HISTFILE", "HISTCONTROL", "HISTIGNORE", "FCEDIT", "TMOUT",
+		"PAGER", "MANPAGER", "EDITOR", "VISUAL", "MAIL", "GLOBIGNORE", "EXECIGNORE", "FIGNORE",
+		"HOSTALIASES", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GNUPGHOME", "MAKEFLAGS",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"TMPDIR", "TMP", "TEMP", "TEMPDIR", "DISPLAY", "XAUTHORITY",
+	}
+	reservedEnvPrefixes = []string{
+		"LD_", "DYLD_", "LMOD_", "SCIGET_", "__SCIGET_", "_SCIGET", "APPTAINER", "SINGULARITY",
+		"BASH_", "ZDOT", "GIT_", "SSH_", "LESS", "PYTHON", "PERL", "RUBY", "NODE_", "JAVA_", "_JAVA_",
+		"XDG_", "PIP_", "NPM_CONFIG_",
+	}
+	reservedEnvSuffixes = []string{"PATH", "_OPTIONS", "_PRELOAD", "_ASKPASS", "_EDITOR", "_PAGER"}
+)
 
 // modulePaths returns c's modulefile and its build's wrapper folder in
 // moduleDir. c's values must be safe path elements.

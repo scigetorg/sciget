@@ -80,6 +80,12 @@ func TestWriteModule(t *testing.T) {
 				`setting "SHELL": reserved on the host`, `setting "PS1": reserved on the host`,
 				`setting "PS4": reserved on the host`, `setting "PROMPT_COMMAND": reserved on the host`,
 				`setting "ZDOTDIR": reserved on the host`, `setting "PROMPT": reserved on the host`}},
+		{name: "settings that change host programs skipped",
+			env: []string{"JAVA_TOOL_OPTIONS=x", "PYTHONSTARTUP=x", "NODE_OPTIONS=x", "PERL5OPT=x", "DYLD_INSERT_LIBRARIES=x", "GIT_DIR=x", "XDG_CONFIG_HOME=x", "SCIGET_CONFIG=x", "TERM=x", "TMPDIR=x", "HTTP_PROXY=x", "DISPLAY=x", "ANTSPATH=x", "MY_PRELOAD=x", "MY_OPTIONS=x", "SUDO_ASKPASS=x", "MY_EDITOR=x", "MY_PAGER=x", "USER=x", "IFS=x", "MAKEFLAGS=x", "term=x",
+				"FSLDIR=/opt/fsl", "SPMMCRCMD=/opt/spm", "FORCE_SPMMCR=1", "DEEPWMH_MODEL_DIR=/opt/m"},
+			wantEnv: "setenv(\"FSLDIR\", \"/opt/fsl\")\nsetenv(\"SPMMCRCMD\", \"/opt/spm\")\n" +
+				"setenv(\"FORCE_SPMMCR\", \"1\")\nsetenv(\"DEEPWMH_MODEL_DIR\", \"/opt/m\")\n",
+			wantSkipped: []string{`setting "JAVA_TOOL_OPTIONS": reserved on the host`, `setting "PYTHONSTARTUP": reserved on the host`, `setting "NODE_OPTIONS": reserved on the host`, `setting "PERL5OPT": reserved on the host`, `setting "DYLD_INSERT_LIBRARIES": reserved on the host`, `setting "GIT_DIR": reserved on the host`, `setting "XDG_CONFIG_HOME": reserved on the host`, `setting "SCIGET_CONFIG": reserved on the host`, `setting "TERM": reserved on the host`, `setting "TMPDIR": reserved on the host`, `setting "HTTP_PROXY": reserved on the host`, `setting "DISPLAY": reserved on the host`, `setting "ANTSPATH": reserved on the host`, `setting "MY_PRELOAD": reserved on the host`, `setting "MY_OPTIONS": reserved on the host`, `setting "SUDO_ASKPASS": reserved on the host`, `setting "MY_EDITOR": reserved on the host`, `setting "MY_PAGER": reserved on the host`, `setting "USER": reserved on the host`, `setting "IFS": reserved on the host`, `setting "MAKEFLAGS": reserved on the host`, `setting "term": reserved on the host`}},
 		{name: "a catalog name with a space, a quote and $( )", catalog: "My Lab's $(id)"},
 	}
 	for _, tt := range tests {

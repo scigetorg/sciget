@@ -401,7 +401,7 @@ func emptyText(err error) string {
 	case errors.As(err, &catErr) && errors.As(err, &missing):
 		return "The catalog " + catErr.name + " hasn't been downloaded yet."
 	case errors.As(err, &catErr):
-		return "The catalog " + catErr.name + " couldn't be read: " + catErr.err.Error() + "."
+		return "The catalog " + catErr.name + " couldn't be read: " + catErr.err.Error() + "; " + catErr.hint() + "."
 	case errors.Is(err, errNoContainers):
 		return "The catalogs in use have no containers to show."
 	}

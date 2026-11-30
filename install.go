@@ -93,7 +93,7 @@ func newInstallCommand() *cobra.Command {
 		},
 		// Every argument is a name, so each is completed.
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completeContainerNames(cmd, nil, toComplete)
+			return completeUsedNames(cmd, toComplete, true)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cs, err := lookupContainers(cmd, args)

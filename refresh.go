@@ -153,7 +153,7 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 			containers, err = parseModuleCatalog(apps)
 		} else {
 			// The architecture does not matter for checking.
-			containers, err = parseCatalog(apps, false)
+			containers, err = parseCatalog(apps, archRule{})
 		}
 		if err == nil && len(containers) == 0 {
 			err = errors.New("no containers")
