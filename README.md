@@ -116,6 +116,18 @@ launcher (when none has, the first in order); `--catalog` picks another.
 keeps its name when the stack also lists it. A description is
 shown on one line.
 
+An EESSI GPU build has its own name, such as `gromacs/2026.2-cuda` beside
+the CPU build `gromacs/2026.2`; find marks it `(NVIDIA GPU)`. On a machine
+without an NVIDIA GPU (sciget looks for `/dev/nvidiactl` and
+`/dev/nvidia0`, ...) it is hidden as another machine's build is
+(`find --all cuda` shows it) and sciget refuses to run it. EESSI also needs
+`nvidia-smi` on PATH to pick its GPU modules, and the driver libraries in
+its host_injections folder ([EESSI GPU
+support](https://www.eessi.io/docs/site_specific_config/gpu/)); without
+them, loading the build fails with Lmod's or EESSI's message. A site that
+sets `EESSI_ACCELERATOR_TARGET_OVERRIDE` on nodes without the devices can
+turn sciget's check off with `sciget config set gpu_cuda_check '[]'`.
+
 `sciget exec` sources `init` in bash, purges any loaded modules, loads the
 entry's modules and runs the command on the host, not in a container;
 `sciget shell` opens bash with them loaded. Nothing is downloaded: when

@@ -41,6 +41,13 @@ func TestParseModuleCatalog(t *testing.T) {
 		{name: "no version", json: `[{"name": "a", "modules": ["A/1"]}]`, wantErr: `needs a name and a version`},
 		{name: "a description of several lines becomes one", json: `[{"name": "a", "version": "1", "description": "Line one.\n  Line\ttwo.", "modules": ["A/1"]}]`,
 			want: []string{"a/1 [A/1] Line one. Line two."}},
+		{name: "a GPU build", json: `[{"name": "a", "version": "1-cuda", "gpu": "cuda", "modules": ["A/1-CUDA-12"]}]`,
+			want: []string{"a/1-cuda [A/1-CUDA-12] gpu=cuda"}},
+		{name: "gpu rocm", json: `[{"name": "a", "version": "1", "gpu": "rocm", "modules": ["A/1"]}]`,
+			wantErr: `has gpu "rocm"; the only value is "cuda"`},
+		{name: "gpu empty", json: `[{"name": "a", "version": "1", "gpu": "", "modules": ["A/1"]}]`, wantErr: `has gpu ""`},
+		{name: "gpu null", json: `[{"name": "a", "version": "1", "gpu": null, "modules": ["A/1"]}]`, wantErr: "has gpu null"},
+		{name: "gpu true", json: `[{"name": "a", "version": "1", "gpu": true, "modules": ["A/1"]}]`, wantErr: "has gpu true"},
 		{name: "a control character", json: `[{"name": "a", "version": "1", "description": "\u001b[2J", "modules": ["A/1"]}]`,
 			wantErr: "has a control character"},
 	} {
@@ -57,7 +64,11 @@ func TestParseModuleCatalog(t *testing.T) {
 			}
 			var got []string
 			for _, c := range cs {
-				got = append(got, strings.TrimSpace(c.name()+" ["+strings.Join(c.modules, " ")+"] "+c.description))
+				line := strings.TrimSpace(c.name() + " [" + strings.Join(c.modules, " ") + "] " + c.description)
+				if c.gpu != "" {
+					line += " gpu=" + c.gpu
+				}
+				got = append(got, line)
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("entries = %q, want %q", got, tt.want)

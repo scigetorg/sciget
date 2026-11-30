@@ -37,6 +37,7 @@ type container struct {
 
 	// A module catalog's entries have no image: they are host modules.
 	modules     []string // the modules to load, the stack's first; none for a container
+	gpu         string   // "cuda" for a module entry that needs an NVIDIA GPU
 	init        string   // the catalog's script that sets up the module command
 	description string
 }
@@ -109,6 +110,10 @@ func readContainers(catalogName string) ([]container, error) {
 	if err != nil {
 		return nil, err
 	}
+	cuda, err := hasCUDA(cfg)
+	if err != nil {
+		return nil, err
+	}
 	var all []container
 	for _, cat := range used {
 		if _, err := os.Stat(filepath.Join(cat.dir(cacheDir), "incomplete")); err == nil {
@@ -127,6 +132,9 @@ func readContainers(catalogName string) ([]container, error) {
 			c.catalog = cat.Name
 			c.mirrors = cj.DownloadURLs
 			c.init = cj.Init
+			if c.gpu != "" && !cuda {
+				c.hidden, c.otherMachine = true, true
+			}
 			all = append(all, c)
 		}
 	}
@@ -521,3 +529,18 @@ func printable(s string) string {
 // escapeSequence matches ANSI escape sequences: CSI ("ESC [ ... final"),
 // OSC ("ESC ] ... BEL or ESC \\") and two-character escapes.
 var escapeSequence = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+
+// hasCUDA reports whether this machine has an NVIDIA GPU: every pattern in
+// gpu_cuda_check matches at least one path.
+func hasCUDA(cfg config) (bool, error) {
+	patterns, err := cfg.getList("gpu_cuda_check")
+	if err != nil {
+		return false, err
+	}
+	for _, p := range patterns {
+		if matches, _ := filepath.Glob(p); len(matches) == 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}

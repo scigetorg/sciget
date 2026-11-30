@@ -159,6 +159,18 @@ func onceReader(client *http.Client, maxSize int64) func(link string) ([]byte, s
 // checkHostPath checks p is a path on a Linux host: absolute, clean (so no
 // ".." element) and printable. It uses package path, not filepath, so a
 // catalog reads the same on any OS.
+// checkGlobPath checks p as checkHostPath does, and that it is a valid
+// pattern for filepath.Match.
+func checkGlobPath(p string) error {
+	if err := checkHostPath(p); err != nil {
+		return err
+	}
+	if _, err := filepath.Match(p, ""); err != nil {
+		return errors.New("is not a valid pattern")
+	}
+	return nil
+}
+
 func checkHostPath(p string) error {
 	switch {
 	case !strings.HasPrefix(p, "/"):

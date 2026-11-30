@@ -374,3 +374,12 @@ func TestView(t *testing.T) {
 		})
 	}
 }
+
+func TestDetailsGPU(t *testing.T) {
+	gpu := container{tool: "gromacs", version: "2026.2-cuda", catalog: "eessi", gpu: "cuda", modules: []string{"EESSI/2025.06"}}
+	m := testModel(t, 160, 45, []container{gpu})
+	screen := escapeSequence.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(screen, "GPU         NVIDIA (cuda)") || strings.Contains(screen, "BUILT") {
+		t.Errorf("Details do not show the GPU in place of BUILT:\n%s", screen)
+	}
+}

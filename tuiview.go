@@ -564,13 +564,19 @@ func (m model) viewDetails(put draw, l layout) {
 	case strings.HasPrefix(location, "couldn't check"):
 		location, locStyle = "× Couldn't check: "+strings.TrimPrefix(location, "couldn't check: "), m.th.err
 	}
-	for i, f := range []struct {
+	type field struct {
 		label, value string
 		style        lipgloss.Style
-	}{
+	}
+	// A module entry has no build date; a GPU one shows its GPU there.
+	built := field{"BUILT", c.buildDate, m.th.text}
+	if c.gpu != "" {
+		built = field{"GPU", "NVIDIA (" + c.gpu + ")", m.th.text}
+	}
+	for i, f := range []field{
 		{"NAME", c.tool, m.th.accent.Bold(true)},
 		{"VERSION", c.version, m.th.accent.Bold(true)},
-		{"BUILT", c.buildDate, m.th.text},
+		built,
 		{"CATALOG", c.catalog, m.th.text},
 		{"CATEGORIES", strings.Join(c.categories, " · "), m.th.text},
 		{"LOCATION", location, locStyle},

@@ -16,11 +16,12 @@ import (
 
 // moduleEntry is one entry of a module catalog's apps list.
 type moduleEntry struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Categories  []string `json:"categories"`
-	Modules     []string `json:"modules"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Categories  []string        `json:"categories"`
+	Modules     []string        `json:"modules"`
+	GPU         json.RawMessage `json:"gpu"` // raw, so null and "" are told from absent
 }
 
 // moduleName matches a module a catalog may ask to load: "/"-separated
@@ -57,6 +58,10 @@ func parseModuleCatalog(data []byte) ([]container, error) {
 			return nil, fmt.Errorf("catalog lists %s twice", c.name())
 		case len(e.Modules) == 0:
 			return nil, fmt.Errorf("module entry %q lists no modules", c.name())
+		case e.GPU != nil && string(e.GPU) != `"cuda"`:
+			return nil, fmt.Errorf("module entry %q has gpu %s; the only value is \"cuda\"", c.name(), printable(string(e.GPU)))
+		case e.GPU != nil:
+			c.gpu = "cuda"
 		}
 		for _, m := range e.Modules {
 			if !moduleName.MatchString(m) {
@@ -113,6 +118,9 @@ exec "$BASH" --noprofile --norc -i
 // catalog's entry) and runs command, or opens a shell when there is none.
 // With dryRun it prints the command line to w instead.
 func runModule(cfg config, w io.Writer, c container, command []string, dryRun bool) error {
+	if c.gpu != "" && c.otherMachine {
+		return fmt.Errorf("%s needs an NVIDIA GPU (cuda), and none was found on this machine", c.name())
+	}
 	switch problem := initProblem(cfg, c.init); problem {
 	case "":
 	case "not found":
