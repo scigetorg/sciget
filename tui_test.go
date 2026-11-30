@@ -39,7 +39,7 @@ func isQuit(cmd tea.Cmd) bool {
 }
 
 func TestRing(t *testing.T) {
-	all := []control{helpControl, updateControl, quitControl, searchControl, clearControl, catsControl, refreshControl,
+	all := []control{updateControl, quitControl, searchControl, clearControl, catsControl, refreshControl,
 		appsControl, versionsControl, buttonsControl, activityControl}
 	for _, tt := range []struct {
 		name          string
@@ -51,10 +51,10 @@ func TestRing(t *testing.T) {
 		{name: "every control", width: 160, height: 45, search: "fsl", launched: true, want: all},
 		{name: "Clear hidden without text", width: 160, height: 45, launched: true,
 			want: slices.DeleteFunc(slices.Clone(all), func(c control) bool { return c == clearControl })},
-		{name: "Activity skipped when hidden", width: 80, height: 24, search: "fsl", launched: true, want: all[:10]},
-		{name: "Activity skipped when empty", width: 160, height: 45, search: "fsl", want: all[:10]},
+		{name: "Activity skipped when hidden", width: 80, height: 24, search: "fsl", launched: true, want: all[:9]},
+		{name: "Activity skipped when empty", width: 160, height: 45, search: "fsl", want: all[:9]},
 		{name: "buttons skipped with no match", width: 160, height: 45, search: "zzz",
-			want: []control{helpControl, updateControl, quitControl, searchControl, clearControl, catsControl, refreshControl,
+			want: []control{updateControl, quitControl, searchControl, clearControl, catsControl, refreshControl,
 				appsControl, versionsControl}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestUpdate(t *testing.T) {
 			wantFocus: searchControl, wantSearch: "k", wantApps: []string{"itksnap"}, wantSel: "itksnap/4.4.0"},
 		{name: "Tab moves to the next control and its panel", msgs: []tea.Msg{tab},
 			wantFocus: catsControl, wantActive: "software", wantApps: []string{"fsl", "itksnap"}, wantSel: "fsl/6.0.7"},
-		{name: "Shift-Tab wraps backwards", msgs: []tea.Msg{shiftTab, shiftTab, shiftTab, shiftTab},
+		{name: "Shift-Tab wraps backwards", msgs: []tea.Msg{shiftTab, shiftTab, shiftTab},
 			wantFocus: buttonsControl, wantActive: "details", wantApps: []string{"fsl", "itksnap"}, wantSel: "fsl/6.0.7"},
 		{name: "Enter on search moves to Name", msgs: []tea.Msg{enter, down},
 			wantFocus: appsControl, wantActive: "software", wantApps: []string{"fsl", "itksnap"}, wantSel: "itksnap/4.4.0"},
@@ -247,7 +247,7 @@ func TestRefreshMsg(t *testing.T) {
 	t.Run("a held launch is cancelled", func(t *testing.T) {
 		m := launchModel(t)
 		m.location = checking
-		m.launch("gui", 0)
+		m.launch(1)
 		m.handle(refreshMsg{results: []refreshResult{{name: "neuro"}}, containers: tuiContainers})
 		if cmd := m.handle(locationMsg{id: m.locID, text: onHere + " (downloaded)"}); cmd != nil || len(m.launches) != 0 {
 			t.Errorf("command %v, launches %v, want nothing started", cmd != nil, m.launches)
@@ -420,63 +420,4 @@ func TestModuleText(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTUIFiltersByHostArch(t *testing.T) {
-	mixed := []container{
-		{tool: "aidamri", version: "3.0.0", buildDate: "20261014", categories: []string{"diffusion"}},
-		{tool: "aidamri_arm64", version: "3.0.0", buildDate: "20261014", categories: []string{"diffusion", "arm-only"}},
-		{tool: "amico", version: "2.1.0", buildDate: "20250628", categories: []string{"diffusion"}},
-		{tool: "amico", version: "2.1.0_arm64", buildDate: "20260512", arch: "aarch64", categories: []string{"diffusion"}},
-		{tool: "eharmonize", version: "1.0.0", buildDate: "20260101", categories: []string{"harmonization"}},
-		{tool: "fsl", version: "6.0.7", buildDate: "20260101", arch: "x86_64", categories: []string{"registration"}},
-	}
-
-	t.Run("x86_64 excludes arm64 tools, versions, and category counts", func(t *testing.T) {
-		withHostArch(t, "x86_64")
-		m := newModel(tuiSettings{cacheDir: t.TempDir()}, mixed, nil, tuiState{})
-		if m.loadErr != nil {
-			t.Fatalf("unexpected loadErr: %v", m.loadErr)
-		}
-		wantApps := []string{"aidamri", "amico", "eharmonize", "fsl"}
-		if !slices.Equal(m.apps, wantApps) {
-			t.Errorf("apps = %q, want %q", m.apps, wantApps)
-		}
-		if len(m.byTool["amico"]) != 1 || m.byTool["amico"][0].version != "2.1.0" {
-			t.Errorf("amico versions = %+v, want only 2.1.0", m.byTool["amico"])
-		}
-		if slices.Contains(m.categories, "arm-only") {
-			t.Errorf("arm-only category should be excluded: %q", m.categories)
-		}
-		if m.counts["diffusion"] != 2 || m.counts[""] != 4 {
-			t.Errorf("counts = %v, want diffusion=2 and all=4", m.counts)
-		}
-	})
-
-	t.Run("x86_64 with only arm64 containers shows empty state", func(t *testing.T) {
-		withHostArch(t, "x86_64")
-		onlyArm := []container{
-			{tool: "aidamri_arm64", version: "3.0.0", buildDate: "20261014"},
-			{tool: "amico", version: "2.1.0_arm64", buildDate: "20260512", arch: "aarch64"},
-		}
-		m := newModel(tuiSettings{cacheDir: t.TempDir()}, onlyArm, nil, tuiState{})
-		if !errors.Is(m.loadErr, errNoContainers) {
-			t.Errorf("loadErr = %v, want %v", m.loadErr, errNoContainers)
-		}
-	})
-
-	t.Run("aarch64 shows arm64 and excludes explicit x86_64", func(t *testing.T) {
-		withHostArch(t, "aarch64")
-		m := newModel(tuiSettings{cacheDir: t.TempDir()}, mixed, nil, tuiState{})
-		if m.loadErr != nil {
-			t.Fatalf("unexpected loadErr: %v", m.loadErr)
-		}
-		wantApps := []string{"aidamri", "aidamri_arm64", "amico", "eharmonize"}
-		if !slices.Equal(m.apps, wantApps) {
-			t.Errorf("apps = %q, want %q", m.apps, wantApps)
-		}
-		if len(m.byTool["amico"]) != 2 {
-			t.Errorf("amico versions = %+v, want 2", m.byTool["amico"])
-		}
-	})
 }

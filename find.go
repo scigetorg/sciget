@@ -14,7 +14,11 @@ func newFindCommand() *cobra.Command {
 		Use:   "find [words...]",
 		Short: "List the containers in the catalogs in use",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			containers, err := readContainers()
+			catalogName, err := catalogFlag(cmd)
+			if err != nil {
+				return err
+			}
+			containers, err := readContainers(catalogName)
 			if err != nil {
 				return err
 			}
@@ -27,34 +31,38 @@ func newFindCommand() *cobra.Command {
 			return writeContainers(out, matches, isTerminal(out))
 		},
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			containers, err := readContainers()
+			catalogName, err := catalogFlag(cmd)
+			if err != nil {
+				return nil, cobra.ShellCompDirectiveError
+			}
+			containers, err := readContainers(catalogName)
 			if err != nil {
 				return nil, cobra.ShellCompDirectiveError
 			}
 			return completeNames(containers, toComplete, all)
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "include hidden and other-architecture containers")
+	cmd.Flags().BoolVar(&all, "all", false, "include hidden containers and other machines' builds")
+	addCatalogFlag(cmd)
 	return cmd
 }
 
 // matchContainers returns the containers matching every word (see
-// matches). Hidden containers and containers for other architectures are
-// left out unless all is set.
+// matches). Hidden containers are left out unless all is set.
 func matchContainers(containers []container, words []string, all bool) []container {
 	var found []container
 	for _, c := range containers {
-		if (all || !c.hidden && c.compatibleWithHost()) && matches(c, words) {
+		if (!c.hidden || all) && matches(c, words) {
 			found = append(found, c)
 		}
 	}
 	return found
 }
 
-// matches reports whether every word appears, ignoring case, in c's name
-// or one of its categories. find and the TUI share it.
+// matches reports whether every word appears, ignoring case, in c's name,
+// one of its categories or its description. find and the TUI share it.
 func matches(c container, words []string) bool {
-	text := strings.ToLower(c.name() + " " + strings.Join(c.categories, " "))
+	text := strings.ToLower(c.name() + " " + strings.Join(c.categories, " ") + " " + c.description)
 	for _, w := range words {
 		if !strings.Contains(text, strings.ToLower(w)) {
 			return false
@@ -85,13 +93,13 @@ func writeContainers(w io.Writer, containers []container, terminal bool) error {
 
 // completeNames suggests container names in two stages: without a "/", tool
 // names ending in "/"; with one, that tool's names, each described by its
-// build date. Shadowed containers are never suggested, and hidden or
-// other-architecture ones only if all is set.
+// build date, or a module entry by its description. Shadowed containers are
+// never suggested, and hidden ones only if all is set.
 func completeNames(containers []container, toComplete string, all bool) ([]string, cobra.ShellCompDirective) {
 	tool, _, hasSlash := strings.Cut(toComplete, "/")
 	var suggestions []string
 	for _, c := range containers {
-		if c.shadowed || (!all && (c.hidden || !c.compatibleWithHost())) {
+		if c.shadowed || c.hidden && !all {
 			continue
 		}
 		switch {
@@ -101,7 +109,14 @@ func completeNames(containers []container, toComplete string, all bool) ([]strin
 				suggestions = append(suggestions, c.tool+"/")
 			}
 		case hasSlash && c.tool == tool && strings.HasPrefix(c.name(), toComplete):
-			suggestions = append(suggestions, c.name()+"\tbuilt "+c.buildDate)
+			description := "built " + c.buildDate
+			if c.buildDate == "" {
+				description = c.description
+			}
+			if description != "" {
+				description = "\t" + description
+			}
+			suggestions = append(suggestions, c.name()+description)
 		}
 	}
 	if !hasSlash {

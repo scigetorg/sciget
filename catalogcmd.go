@@ -76,8 +76,9 @@ func newCatalogCommand() *cobra.Command {
 		Use:   "use <name>",
 		Short: "Use a catalog first",
 		Long: "Use a catalog first, or last with --append. Of the catalogs in use, the first\n" +
-			"listing a name for this architecture wins. Unlike module use, the change is saved\n" +
-			"until changed again. A system catalog keeps its place, after your own.",
+			"listing a name for this machine wins, or the first listing it when none does.\n" +
+			"Unlike module use, the change is saved until changed again.\n" +
+			"A system catalog keeps its place, after your own.",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeCatalogNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -209,6 +210,13 @@ func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
 
 	var added, same, oldDirs []string
 	for _, c := range catalogs {
+		// Names that differ only in case would share folders on some
+		// filesystems.
+		for _, other := range slices.Concat(f.catalogs, f.layers.system) {
+			if other.Name != c.Name && strings.EqualFold(other.Name, c.Name) {
+				return fmt.Errorf("catalog %q differs from %q only in case; choose another name", c.Name, other.Name)
+			}
+		}
 		if s, ok := f.systemCatalog(c.Name); ok {
 			if sameSettings(s, c) {
 				same = append(same, c.Name)
@@ -242,7 +250,7 @@ func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
 	}
 	// Only once the list is written, so a failed write loses nothing.
 	for _, dir := range oldDirs {
-		if err := removeCatalogCache(dir); err != nil {
+		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("removing catalog cache: %w", err)
 		}
 	}
@@ -297,12 +305,14 @@ func newCatalogs(c catalog, system bool) (catalogs []catalog, empty []string, er
 		return nil, nil, err
 	}
 	if !isDomainsFile(data) {
-		_, apps, err := checkCatalogJSON(data, base)
+		cj, apps, err := checkCatalogJSON(data, base)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s is not a valid catalog JSON: %w", c.URL, err)
 		}
-		eessiMeta, _ := parseCatalogEESSI(data)
-		if apps == "" && eessiMeta.EESSICatalogURL == "" {
+		if cj.Init != "" && c.Dir != "" {
+			return nil, nil, fmt.Errorf("%s is a module catalog, which has no share; add it without --dir", c.URL)
+		}
+		if apps == "" {
 			empty = []string{c.Name}
 		}
 		return []catalog{c}, empty, nil
@@ -321,8 +331,7 @@ func newCatalogs(c catalog, system bool) (catalogs []catalog, empty []string, er
 		if err != nil {
 			return nil, nil, fmt.Errorf("domain %q in %s: %w", key, c.URL, err)
 		}
-		eessiMeta, _ := parseCatalogEESSI(parts[key])
-		if apps == "" && eessiMeta.EESSICatalogURL == "" {
+		if apps == "" {
 			empty = append(empty, d.Name)
 		}
 		catalogs = append(catalogs, d)
@@ -352,201 +361,12 @@ func removeCatalog(w io.Writer, name string, system bool) error {
 		return err
 	}
 	if s, shared := f.systemCatalog(name); c.URL != "" && !system && !(shared && s.URL == c.URL && s.Domain == c.Domain) {
-		if err := removeCatalogCache(c.dir(f.layers.cacheDir)); err != nil {
+		if err := os.RemoveAll(c.dir(f.layers.cacheDir)); err != nil {
 			return fmt.Errorf("removing catalog cache: %w", err)
 		}
 	}
 	_, err = fmt.Fprintf(w, "Catalog %q removed.\n", name)
 	return err
-}
-
-// beforeRemoveCatalogCache runs immediately before removeCatalogCache acquires
-// the catalog lock; tests may set it to synchronize removal races.
-var beforeRemoveCatalogCache = func(dir string) {}
-
-// afterRemoveCatalogLock runs immediately after removeCatalogCache acquires the
-// catalog lock and before deleting; tests may set it to reproduce post-lock
-// parent-retarget races.
-var afterRemoveCatalogLock = func(dir string) {}
-
-// beforeRemoveDelete runs in removeCatalogCache after registration checks pass
-// and immediately before deleting the leaf entry; tests may set it to reproduce
-// leaf-replacement races inside the pinned parent.
-var beforeRemoveDelete = func(dir string) {}
-
-func removeRootContents(root *os.Root) error {
-	f, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	names, err := f.Readdirnames(-1)
-	_ = f.Close()
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		if err := root.RemoveAll(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-// removeCatalogCache deletes a catalog's cache directory under its external
-// lock if no registered catalog still points to dir, and bumps the lock
-// generation so any delayed refresh started before removal refuses to
-// overwrite or recreate the cache.
-func removeCatalogCache(dir string) error {
-	beforeRemoveCatalogCache(dir)
-	lk, err := lockCatalogDirForRemove(dir)
-	if err != nil {
-		if isReadOnlyOrPermError(err) {
-			if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
-				return nil
-			}
-			var registered bool
-			var regErr error
-			if isLinkLeaf(dir) {
-				registered, regErr = catalogSlotReferenced(dir)
-			} else {
-				registered, regErr = catalogTargetRegistered(dir)
-			}
-			if regErr == nil && registered {
-				return nil
-			}
-		}
-		return err
-	}
-	defer lk.unlock()
-	afterRemoveCatalogLock(dir)
-	if lk.linkLeaf {
-		if lk.slotParent == nil {
-			return errors.New("catalog cache changed during removal; run again")
-		}
-		var pinnedInfo os.FileInfo
-		if info, statErr := lk.slotParent.Lstat(lk.slotBase); statErr == nil {
-			if !rootEntryIsLink(lk.slotParent, lk.slotBase, info) {
-				return errors.New("catalog cache changed during removal; run again")
-			}
-			pinnedInfo = info
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return statErr
-		}
-		registered, err := catalogSlotInfoReferenced(lk.slotDir, lk.slotParent, lk.slotBase, pinnedInfo)
-		if err != nil {
-			return err
-		}
-		if registered {
-			return nil
-		}
-		beforeRemoveDelete(dir)
-		if pinnedInfo == nil {
-			return lk.bump()
-		}
-		if err := lk.bump(); err != nil {
-			return err
-		}
-		curInfo, statErr := lk.slotParent.Lstat(lk.slotBase)
-		if errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
-		if statErr != nil {
-			return statErr
-		}
-		if !os.SameFile(curInfo, pinnedInfo) || !rootEntryIsLink(lk.slotParent, lk.slotBase, curInfo) {
-			return errors.New("catalog cache changed during removal; run again")
-		}
-		return removePinnedNonDir(lk.slotParent, lk.slotBase)
-	}
-	if lk.targetParent == nil {
-		return errors.New("catalog cache changed during removal; run again")
-	}
-	var pinnedInfo os.FileInfo
-	var pinnedSub *os.Root
-	if info, statErr := lk.targetParent.Lstat(lk.targetBase); statErr == nil {
-		if rootEntryIsLink(lk.targetParent, lk.targetBase, info) {
-			return errors.New("catalog cache changed during removal; run again")
-		}
-		if info.IsDir() {
-			sub, subInfo, subOK, subErr := openPinnedSubdirWithInfo(lk.targetParent, lk.targetBase)
-			if errors.Is(subErr, errRootChanged) || (subErr == nil && (!subOK || !os.SameFile(subInfo, info))) {
-				if sub != nil {
-					_ = sub.Close()
-				}
-				return errors.New("catalog cache changed during removal; run again")
-			}
-			if subErr != nil {
-				return subErr
-			}
-			pinnedSub = sub
-			pinnedInfo = subInfo
-			defer func() {
-				if pinnedSub != nil {
-					_ = pinnedSub.Close()
-				}
-			}()
-		} else {
-			pinnedInfo = info
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return statErr
-	}
-	registered, err := catalogTargetInfoRegistered(lk.dir, pinnedInfo)
-	if err != nil {
-		return err
-	}
-	if registered {
-		return nil
-	}
-	beforeRemoveDelete(dir)
-	if pinnedInfo == nil {
-		return lk.bump()
-	}
-	curInfo, statErr := lk.targetParent.Lstat(lk.targetBase)
-	if errors.Is(statErr, os.ErrNotExist) {
-		return lk.bump()
-	}
-	if statErr != nil {
-		return statErr
-	}
-	if !os.SameFile(curInfo, pinnedInfo) || rootEntryIsLink(lk.targetParent, lk.targetBase, curInfo) {
-		return errors.New("catalog cache changed during removal; run again")
-	}
-	if err := lk.bump(); err != nil {
-		return err
-	}
-	if pinnedSub != nil {
-		if err := removeRootContents(pinnedSub); err != nil {
-			return err
-		}
-		_ = pinnedSub.Close()
-		pinnedSub = nil
-		// Re-verify the empty directory identity immediately before
-		// type-enforced AT_REMOVEDIR removal so a replacement entry cannot be
-		// unlinked.
-		curInfo, statErr = lk.targetParent.Lstat(lk.targetBase)
-		if errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
-		if statErr != nil {
-			return statErr
-		}
-		if !os.SameFile(curInfo, pinnedInfo) || rootEntryIsLink(lk.targetParent, lk.targetBase, curInfo) {
-			return errors.New("catalog cache changed during removal; run again")
-		}
-		return removePinnedEmptyDir(lk.targetParent, lk.targetBase)
-	}
-	curInfo, statErr = lk.targetParent.Lstat(lk.targetBase)
-	if errors.Is(statErr, os.ErrNotExist) {
-		return nil
-	}
-	if statErr != nil {
-		return statErr
-	}
-	if !os.SameFile(curInfo, pinnedInfo) || rootEntryIsLink(lk.targetParent, lk.targetBase, curInfo) {
-		return errors.New("catalog cache changed during removal; run again")
-	}
-	return removePinnedNonDir(lk.targetParent, lk.targetBase)
 }
 
 // useCatalog puts a catalog in use, moving it first or (last) last, or with
@@ -633,6 +453,40 @@ func completeCatalogNames(cmd *cobra.Command, args []string, toComplete string) 
 	}
 	var names []string
 	for _, c := range catalogs {
+		if strings.HasPrefix(c.Name, toComplete) {
+			names = append(names, c.Name)
+		}
+	}
+	return names, cobra.ShellCompDirectiveNoFileComp
+}
+
+// addCatalogFlag gives cmd the --catalog flag, which catalogFlag reads.
+func addCatalogFlag(cmd *cobra.Command) {
+	cmd.Flags().String("catalog", "", "use only this catalog, one in use")
+	cmd.RegisterFlagCompletionFunc("catalog", completeUsedCatalogNames)
+}
+
+// catalogFlag returns the catalog cmd's --catalog names, or "" when it is not
+// given or cmd has no such flag.
+func catalogFlag(cmd *cobra.Command) (string, error) {
+	f := cmd.Flags().Lookup("catalog")
+	if f == nil {
+		return "", nil
+	}
+	if f.Changed && f.Value.String() == "" {
+		return "", usageError{"--catalog must not be empty"}
+	}
+	return f.Value.String(), nil
+}
+
+// completeUsedCatalogNames suggests the names of the catalogs in use.
+func completeUsedCatalogNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	_, used, err := usedCatalogs()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveError
+	}
+	var names []string
+	for _, c := range used {
 		if strings.HasPrefix(c.Name, toComplete) {
 			names = append(names, c.Name)
 		}

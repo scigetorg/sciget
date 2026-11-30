@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +26,8 @@ type testCatalog struct {
 	unused bool // registered with "use": false
 	// noMirrors leaves downloadUrls out of its cached catalog.json.
 	noMirrors bool
+	// init makes its cached catalog.json a module catalog's, with this init.
+	init string
 }
 
 // exampleDir holds the catalog JSONs exampleURL writes.
@@ -99,6 +99,9 @@ func exampleURL(name string) string {
 }
 
 func TestRun(t *testing.T) {
+	oldArch := hostArch
+	hostArch = "amd64"
+	t.Cleanup(func() { hostArch = oldArch })
 	const helpText = "Usage:\n  sciget [flags]\n  sciget [command]\n"
 	const usageHint = "\nRun 'sciget help' for usage.\n"
 	const fslCatalog = `{"fsl": {"categories": ["image registration"], "apps": {
@@ -108,13 +111,20 @@ func TestRun(t *testing.T) {
 	const labCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20240101"}}}}`
 	const labCatalogJSONApps = `{"eeg": {"apps": {"eeg 1.0": {"version": "20240101"}}}}`
 	const fslCatalogJSONApps = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905"}}}}`
+	fslTool := sessionTool{Catalog: "neuroimaging", Name: "fsl/6.0.3", Commands: []string{"bet", "flirt"}}
+	antsTool := sessionTool{Catalog: "neuroimaging", Name: "ants/2.5", Commands: []string{"bet"}}
 	const hiddenCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "show_in_applist": false}}}}`
+	const armCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "aarch64"}}}}`
 	mirrorURL := exampleURL("mirror")
 	labURL := exampleURL("lab")
 	const noCatalogs = "sciget: no catalogs; run 'sciget catalog add <name> <url>'\n"
 	const noneInUse = "sciget: no catalogs in use; run 'sciget catalog use <name>'\n"
 	neuroimaging := []testCatalog{{name: "neuroimaging", apps: fslCatalog}}
 	const fslStored = "fsl_6.0.3_20200905/fsl_6.0.3_20200905.simg"
+	const gromacsCatalog = `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`
+	const gromacsStored = "gromacs_2025.2_20250101/gromacs_2025.2_20250101.simg"
+	const moduleApps = `[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics", "categories": ["chemistry"],
+		"modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]`
 	const fuseCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--bind", "/dev/fuse"]}}}}`
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -127,6 +137,10 @@ func TestRun(t *testing.T) {
 	domainsURL := exampleDomains(labCatalogJSONApps, fslCatalogJSONApps)
 	badURL := filepath.Join(exampleDir, "bad.json")
 	if err := os.WriteFile(badURL, []byte(`{"appJsonUrl": "apps.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moduleURL := filepath.Join(exampleDir, "module.json")
+	if err := os.WriteFile(moduleURL, []byte(`{"schemaVersion": 2, "init": "/cvmfs/software.eessi.io/x/init/bash", "appJsonUrl": "apps.json"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	emptyURL := filepath.Join(exampleDir, "empty.json")
@@ -165,6 +179,7 @@ func TestRun(t *testing.T) {
 		"tmp_vars\t[\"TMP\",\"TMPDIR\",\"TEMP\",\"TEMPDIR\"]\tdefault\n" +
 		"tmp_target\t/tmp\tdefault\n" +
 		"use_catalog_args\ttrue\tdefault\n" +
+		"arch_from_names\ttrue\tdefault\n" +
 		"max_catalog_size\t67108864\tdefault\n" +
 		"display_start_command\t[]\tdefault\n" +
 		"display_start_seconds\t30\tdefault\n" +
@@ -173,10 +188,13 @@ func TestRun(t *testing.T) {
 		"update_url\thttps://github.com/scigetorg/sciget/releases/latest\tdefault\n" +
 		"warn_missing_checksum\tfalse\tdefault\n" +
 		"auto_pull\tfalse\tdefault\n" +
-		"parallel_pulls\t3\tdefault\n"
+		"parallel_pulls\t3\tdefault\n" +
+		"lmod_init_roots\t[\"/cvmfs/software.eessi.io\"]\tdefault\n"
 	var keyNames []string
 	for _, key := range configKeys {
-		keyNames = append(keyNames, key.name)
+		if !key.hidden {
+			keyNames = append(keyNames, key.name)
+		}
 	}
 
 	tests := []struct {
@@ -196,6 +214,11 @@ func TestRun(t *testing.T) {
 		readOnly         bool              // write config with mode 0o400
 		env              map[string]string // set after the defaults
 		stored           []string          // paths created under the default container_dir
+		cached           map[string]string // files written under cache_dir
+		sessionStatus    int               // the status a session's shell returns
+		wantSession      []string          // the commands in a session's current folder, when set
+		session          []sessionTool     // run inside a session holding these tools
+		wantTools        []string          // the session's tools afterwards, when set
 		wantExec         []string          // argv handed to Apptainer, when set; <store> and <cwd> stand for those paths
 		wantConfig       string            // the config file afterwards, when set
 		wantList         []catalog         // catalogs.json afterwards, when set
@@ -240,12 +263,18 @@ func TestRun(t *testing.T) {
 		{name: "completion takes no arguments", args: []string{"completion", "bash", "x"}, wantCode: 2,
 			wantStderr: "sciget: unknown command \"x\" for \"sciget completion bash\"" + usageHint},
 
+		{name: "find hides a tool named for another architecture", args: []string{"find", "ants"},
+			catalogs:   []testCatalog{{name: "neuroimaging", apps: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`}},
+			wantStderr: "No containers match \"ants\".\n"},
+		{name: "find with arch_from_names off shows it", args: []string{"find", "ants"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`}},
+			config:   `{"arch_from_names": false}`, wantStdoutHas: "ants_arm64/2.6.5"},
 		{name: "find no match", args: []string{"find", "spm"}, catalogs: neuroimaging,
 			wantStderr: "No containers match \"spm\".\n"},
 		{name: "find no match joins words", args: []string{"find", "spm", "12"}, catalogs: neuroimaging,
 			wantStderr: "No containers match \"spm 12\".\n"},
 		{name: "info unknown", args: []string{"info", "fsl/9"}, catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "info", args: []string{"info", "fsl/6.0.3"}, catalogs: neuroimaging,
 			wantStdout: "Name:        fsl/6.0.3\nCatalog:     neuroimaging\nBuild:       20200905 (fsl_6.0.3_20200905)\nCategories:  image registration\nLicence:     (not stated)\nDOI:         (none)\nGUI:         yes\nLocation:    not on this machine\n"},
 		{name: "info missing argument", args: []string{"info"}, wantCode: 2,
@@ -259,22 +288,22 @@ func TestRun(t *testing.T) {
 			wantExec: []string{"/bin/sh", "--silent", "exec", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored, "bet", "--help"}},
 		{name: "apptainer shell", args: []string{"apptainer", "shell", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
-			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "--env", "PS1=[fsl/6.0.3] Apptainer> ", "<store>/" + fslStored}},
+			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored}},
 		{name: "apptainer dry run", args: []string{"apptainer", "exec", "--dry-run", "fsl/6.0.3", "bet", "", "it's"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet '' 'it'\\''s'\n"},
 		{name: "apptainer dry run with display and extra args", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--writable-tmpfs"]}`,
 			stored: []string{fslStored}, env: map[string]string{"DISPLAY": ":1"},
-			wantStdout: "/bin/sh --silent shell --cleanenv --env DISPLAY=:1 --pwd <cwd> --env 'PS1=[fsl/6.0.3] Apptainer> ' --writable-tmpfs <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --env DISPLAY=:1 --pwd <cwd> --writable-tmpfs <store>/" + fslStored + "\n"},
 		{name: "apptainer catalog args", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fuseCatalog}}, config: `{"apptainer_path": "/bin/sh"}`,
 			stored:     []string{fslStored},
-			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env 'PS1=[fsl/6.0.3] Apptainer> ' --bind /dev/fuse <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --bind /dev/fuse <store>/" + fslStored + "\n"},
 		{name: "apptainer catalog args turned off", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fuseCatalog}},
 			config:   `{"apptainer_path": "/bin/sh", "use_catalog_args": false}`, stored: []string{fslStored},
-			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env 'PS1=[fsl/6.0.3] Apptainer> ' <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
 		{name: "apptainer exec with overridden settings", args: []string{"apptainer", "exec", "--dry-run", "fsl/6.0.3", "true"},
 			catalogs: neuroimaging, stored: []string{fslStored},
 			config: `{"apptainer_path": "/bin/sh", "apptainer_global_args": ["--debug"],
@@ -286,17 +315,17 @@ func TestRun(t *testing.T) {
 		{name: "apptainer shell with overridden settings", args: []string{"apptainer", "shell", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, stored: []string{fslStored},
 			config:     `{"apptainer_path": "/bin/sh", "apptainer_global_args": [], "apptainer_shell_args": ["--no-home"]}`,
-			wantStdout: "/bin/sh shell --no-home --env 'PS1=[fsl/6.0.3] Apptainer> ' <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh shell --no-home <store>/" + fslStored + "\n"},
 		{name: "apptainer display with a comma", args: []string{"apptainer", "shell", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			env: map[string]string{"DISPLAY": "a,b"}, wantCode: 1,
 			wantStderr: "sciget: cannot pass DISPLAY to the container: its value contains \",\"\n"},
 		{name: "apptainer exec unknown name", args: []string{"apptainer", "exec", "fsl/9", "bet"},
 			catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "apptainer shell unknown name", args: []string{"apptainer", "shell", "fsl/9"},
 			catalogs: neuroimaging, wantCode: 1,
-			wantStderr: "sciget: no container named \"fsl/9\"; run 'sciget find fsl' to list versions, or 'sciget refresh' to update the catalogs\n"},
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find fsl; to update the catalogs, run: sciget refresh\n"},
 		{name: "apptainer unknown verb", args: []string{"apptainer", "exex", "fsl/6.0.3", "bet"}, wantCode: 2,
 			wantStderr: "sciget: unknown command \"exex\" for \"sciget apptainer\"" + usageHint},
 		{name: "apptainer alone shows help", args: []string{"apptainer"}, wantStdoutHas: "Run containers with Apptainer"},
@@ -318,6 +347,186 @@ func TestRun(t *testing.T) {
 		{name: "apptainer shell takes one name", args: []string{"apptainer", "shell", "fsl/6.0.3", "bash"},
 			catalogs: neuroimaging, wantCode: 2, wantStderrHas: "accepts 1 arg(s), received 2"},
 
+		{name: "exec in help", args: []string{"--help"}, wantStdoutHas: "  exec        Run a command in a container, or with modules loaded\n"},
+		{name: "shell in help", args: []string{"--help"}, wantStdoutHas: "  shell       Open a shell with containers' commands, or inside a container\n"},
+		{name: "exec", args: []string{"exec", "fsl/6.0.3", "bet", "--help"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantExec: []string{"/bin/sh", "--silent", "exec", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored, "bet", "--help"}},
+		{name: "shell opens a session", args: []string{"shell", "fsl/6.0.3"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, stored: []string{fslStored},
+			cached:        map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt", "sciget"], "env": ["FSLDIR=BASEPATH/opt/fsl", "PS1=x"]}`},
+			wantSession:   []string{"bet", "flirt"},
+			wantStderrHas: "sciget session: fsl/6.0.3. Add more: sciget add <tool/version>. Type exit to return.\n"},
+		{name: "a session's status passes through silently", args: []string{"shell", "fsl/6.0.3"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, stored: []string{fslStored}, sessionStatus: 7, wantCode: 7,
+			cached:        map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt", "sciget"], "env": ["FSLDIR=BASEPATH/opt/fsl", "PS1=x"]}`},
+			wantStderrHas: "sciget session: fsl/6.0.3."},
+		{name: "a session with no tools", args: []string{"shell"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, wantSession: []string{},
+			wantStderr: "sciget session: no tools yet. Add more: sciget add <tool/version>. Type exit to return.\n"},
+		{name: "session list in a session", args: []string{"session", "list"}, session: []sessionTool{fslTool, antsTool},
+			wantStdout: "fsl/6.0.3\tneuroimaging\t2\nants/2.5\tneuroimaging\t1\n"},
+		{name: "session list with no tools", args: []string{"session"}, session: []sessionTool{},
+			wantStdout: "No tools in this session. Add one with: sciget add <tool/version>\n"},
+		{name: "session which", args: []string{"session", "which", "bet"}, session: []sessionTool{fslTool, antsTool},
+			wantStdout: "bet: ants/2.5 (catalog neuroimaging)\n  hides fsl/6.0.3 (catalog neuroimaging)\n"},
+		{name: "session which of no tool's command", args: []string{"session", "which", "ls"}, session: []sessionTool{fslTool}, wantCode: 1,
+			wantStderr: "sciget: no tool in this session provides ls\n"},
+		{name: "session remove from the middle", args: []string{"session", "remove", "fsl"}, session: []sessionTool{fslTool, antsTool},
+			wantTools: []string{"ants/2.5"}, wantSession: []string{"bet"}, wantStderr: "Removed fsl/6.0.3\n"},
+		{name: "session remove of a tool not loaded", args: []string{"session", "remove", "fsl", "afni"}, session: []sessionTool{fslTool},
+			wantCode: 1, wantTools: []string{"fsl/6.0.3"}, wantStderr: "sciget: afni is not loaded in this session; see: sciget session list\n"},
+		{name: "session clear", args: []string{"session", "clear"}, session: []sessionTool{fslTool, antsTool},
+			wantTools: []string{}, wantSession: []string{}, wantStderr: "Removed fsl/6.0.3\nRemoved ants/2.5\n"},
+		{name: "add in a session", args: []string{"add", "fsl/6.0.3"}, session: []sessionTool{antsTool},
+			catalogs: neuroimaging, stored: []string{fslStored},
+			cached:    map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt"]}`},
+			wantTools: []string{"ants/2.5", "fsl/6.0.3"}, wantSession: []string{"bet", "flirt"},
+			wantStderr: "Added fsl/6.0.3: 2 commands\nNote: fsl/6.0.3 now provides bet instead of ants/2.5\n"},
+		{name: "session add of a tool loaded exactly needs nothing", args: []string{"session", "add", "fsl/6.0.3"}, session: []sessionTool{fslTool},
+			catalogs: neuroimaging, wantTools: []string{"fsl/6.0.3"}, wantStderr: "fsl/6.0.3 is already loaded\n"},
+		{name: "add of a module entry in a session", args: []string{"add", "gromacs/2025.2"}, session: []sessionTool{fslTool},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantTools: []string{"fsl/6.0.3"}, wantStderrHas: "is a module, which a session cannot hold"},
+		{name: "session list outside a session", args: []string{"session"},
+			wantStdout: "Not in a sciget session. Start one with: sciget shell <tool/version>...\n"},
+		{name: "add outside a session", args: []string{"add", "fsl/6.0.3"}, wantCode: 1,
+			wantStderr: "sciget: not in a sciget session; start one with: sciget shell <tool/version>...\n"},
+		{name: "session remove outside a session", args: []string{"session", "remove", "fsl"}, wantCode: 1,
+			wantStderr: "sciget: not in a sciget session; start one with: sciget shell <tool/version>...\n"},
+		{name: "an ended session", args: []string{"session", "clear"}, env: map[string]string{"SCIGET_SESSION": "/tmp/nowhere"}, wantCode: 1,
+			wantStderr: "sciget: this sciget session has ended; start a new one with: sciget shell <tool/version>...\n"},
+		{name: "shell --dry-run needs --container", args: []string{"shell", "--dry-run", "fsl/6.0.3"}, catalogs: neuroimaging, wantCode: 2,
+			wantStderr: "sciget: --dry-run needs --container, or one module catalog entry" + usageHint},
+		{name: "shell --container takes one name", args: []string{"shell", "--container", "fsl/6.0.3", "afni/1"}, wantCode: 2,
+			wantStderr: "sciget: --container accepts 1 arg(s), received 2" + usageHint},
+		{name: "a session holds no module entry", args: []string{"shell", "fsl/6.0.3", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: fslCatalog}, {name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantCode: 1, wantStderrHas: "gromacs/2025.2 in catalog eessi is a module, which a session cannot hold; load it with: source "},
+		{name: "shell --container refuses a module entry", args: []string{"shell", "--container", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module, not a container; open it with: sciget shell --catalog eessi gromacs/2025.2\n"},
+		{name: "shell --container", args: []string{"shell", "--container", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored}},
+		{name: "exec --catalog runs a shadowed copy", args: []string{"exec", "--dry-run", "--catalog", "neuroimaging", "fsl/6.0.3", "bet"},
+			catalogs: []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			config:   `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored, "fsl_6.0.3_20240101/fsl_6.0.3_20240101.simg"},
+			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet\n"},
+		{name: "hidden apptainer exec takes --catalog", args: []string{"apptainer", "exec", "--dry-run", "--catalog", "neuroimaging", "fsl/6.0.3", "bet"},
+			catalogs: []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			config:   `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored, "fsl_6.0.3_20240101/fsl_6.0.3_20240101.simg"},
+			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet\n"},
+		{name: "--catalog after the name goes to the command", args: []string{"exec", "--dry-run", "fsl/6.0.3", "bet", "--catalog", "x"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			wantStdout: "/bin/sh --silent exec --cleanenv --pwd <cwd> <store>/" + fslStored + " bet --catalog x\n"},
+		{name: "exec --catalog of an unknown catalog", args: []string{"exec", "--catalog", "nope", "fsl/6.0.3", "bet"},
+			catalogs: neuroimaging, wantCode: 1, wantStderr: "sciget: no catalog named \"nope\"; run 'sciget catalog list'\n"},
+		{name: "exec --catalog not on this machine names the catalog", args: []string{"exec", "--catalog", "mylab", "fsl/6.0.3", "bet"},
+			catalogs: []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}}, wantCode: 1,
+			wantStderr: "sciget: fsl/6.0.3 is not on this machine; to download it, run: sciget pull --catalog mylab fsl/6.0.3, or let sciget download when needed: sciget config set auto_pull true\n"},
+		{name: "exec --catalog unknown name names the catalog", args: []string{"exec", "--catalog", "neuroimaging", "fsl/9", "bet"},
+			catalogs: neuroimaging, wantCode: 1,
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find --catalog neuroimaging fsl; to update the catalogs, run: sciget refresh\n"},
+		{name: "--catalog completes the catalogs in use", args: []string{"__complete", "exec", "--catalog", ""},
+			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog}, {name: "off", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "mylab\nneuroimaging\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "names after --catalog include its shadowed ones", args: []string{"__complete", "info", "--catalog", "neuroimaging", "fsl/"},
+			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "fsl/6.0.3\tbuilt 20200905\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "names after an unknown --catalog", args: []string{"__complete", "info", "--catalog", "nope", "fsl/"},
+			catalogs: neuroimaging, wantStdout: ":1\n", wantStderrHas: "Completion ended with directive"},
+		{name: "info --catalog shows a shadowed copy", args: []string{"info", "--catalog", "neuroimaging", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdoutHas: "Catalog:     neuroimaging\nBuild:       20200905"},
+		{name: "info --catalog shows that catalog alone", args: []string{"info", "--catalog", "mylab", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdoutHas: "Catalog:     mylab\n", wantStdoutLacks: "also in"},
+		{name: "pull --catalog not in use", args: []string{"pull", "--catalog", "mylab", "fsl/6.0.3"},
+			catalogs: []testCatalog{{name: "mylab", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}}, wantCode: 1,
+			wantStderr: "sciget: catalog \"mylab\" is not in use; run: sciget catalog use mylab\n"},
+		{name: "a catalog name with a space is quoted in hints", args: []string{"find", "--catalog", "My Lab"},
+			catalogs: []testCatalog{{name: "My Lab", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}}, wantCode: 1,
+			wantStderr: "sciget: catalog \"My Lab\" is not in use; run: sciget catalog use 'My Lab'\n"},
+		{name: "install --catalog of an unknown catalog", args: []string{"install", "--catalog", "nope", "fsl/6.0.3"},
+			catalogs: neuroimaging, wantCode: 1, wantStderr: "sciget: no catalog named \"nope\"; run 'sciget catalog list'\n"},
+
+		{name: "find lists a module entry", args: []string{"find", "gromacs"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\teessi\tchemistry\t\t\n"},
+		{name: "a module entry shadows a container of the same name", args: []string{"find", "gromacs"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`}},
+			wantStdout: "gromacs/2025.2\teessi\tchemistry\t\t\ngromacs/2025.2\tneuroimaging\t\t\t(shadowed)\n"},
+		{name: "a container shadows a module entry of the same name", args: []string{"find", "gromacs"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"gromacs": {"apps": {"gromacs 2025.2": {"version": "20250101"}}}}`},
+				{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\tneuroimaging\t\t\t\ngromacs/2025.2\teessi\tchemistry\t\t(shadowed)\n"},
+		{name: "pull completes no module entries", args: []string{"__complete", "pull", "gromacs/"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: ":4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "install completes containers, not module entries", args: []string{"__complete", "install", ""},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "fsl/\n:6\n", wantStderrHas: "Completion ended with directive"},
+		{name: "module names complete with their description", args: []string{"__complete", "exec", "gromacs/"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\tMolecular dynamics\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "lmod_init_roots must be absolute", args: []string{"config", "set", "lmod_init_roots", `["cvmfs"]`},
+			config: "{}", wantCode: 2, wantStderrHas: "must be an absolute path"},
+		{name: "info of a module entry whose init is missing", args: []string{"info", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/no-init"}},
+			config:   `{"lmod_init_roots": ["` + physicalCwd + `"]}`, wantStdoutHas: "Init:        " + physicalCwd + "/no-init (not found)\n"},
+		{name: "info of a module entry whose init is outside lmod_init_roots", args: []string{"info", "gromacs/2025.2"},
+			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdoutHas: "Init:        " + physicalCwd + "/main_test.go (not under lmod_init_roots)\n"},
+		{name: "info of a module entry", args: []string{"info", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config:   `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdout: "Name:        gromacs/2025.2\nCatalog:     eessi\nDescription: Molecular dynamics\nCategories:  chemistry\n" +
+				"Modules:     EESSI/2025.06 GROMACS/2025.2-foss-2025a\nInit:        <cwd>/main_test.go\n" +
+				"Load:        source <cwd>/main_test.go && module load EESSI/2025.06 && module load GROMACS/2025.2-foss-2025a\n" +
+				"Run:         sciget exec --catalog eessi gromacs/2025.2 <command>\n"},
+		{name: "exec of a module entry hands over to bash", args: []string{"exec", "--dry-run", "gromacs/2025.2", "gmx", "--version"},
+			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 EESSI/2025.06 GROMACS/2025.2-foss-2025a -- gmx --version\n"},
+		{name: "exec of a module entry with init outside lmod_init_roots", args: []string{"exec", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantStderrHas: "is not under lmod_init_roots; to trust it, add its folder to that setting"},
+		{name: "exec of a module entry whose init is missing", args: []string{"exec", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/no-init"}},
+			config:   `{"lmod_init_roots": ["` + physicalCwd + `"]}`, wantCode: 1,
+			wantStderr: "sciget: init script not found: " + physicalCwd + "/no-init; nothing to run until it is mounted\n"},
+		{name: "hidden apptainer exec runs a module entry", args: []string{"apptainer", "exec", "--dry-run", "gromacs/2025.2", "gmx"},
+			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 EESSI/2025.06 GROMACS/2025.2-foss-2025a -- gmx\n"},
+		{name: "hidden apptainer exec runs the module when its catalog is first",
+			args: []string{"apptainer", "exec", "--dry-run", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"},
+				{name: "neuroimaging", apps: gromacsCatalog}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 "},
+		{name: "hidden apptainer exec runs the container when its catalog is first",
+			args: []string{"apptainer", "exec", "--dry-run", "gromacs/2025.2", "gmx"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: gromacsCatalog},
+				{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config: `{"apptainer_path": "/bin/sh"}`, stored: []string{gromacsStored},
+			wantStdoutHas: "gromacs_2025.2_20250101.simg gmx\n", wantStdoutLacks: "--norc"},
+		{name: "hidden apptainer shell runs a module entry", args: []string{"apptainer", "shell", "--dry-run", "gromacs/2025.2"},
+			catalogs:      []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			config:        `{"lmod_init_roots": ["` + physicalCwd + `"]}`,
+			wantStdoutHas: " sciget " + physicalCwd + "/main_test.go gromacs/2025.2 2 EESSI/2025.06 GROMACS/2025.2-foss-2025a --\n"},
+		{name: "install refuses a module entry before downloading", args: []string{"install", "fsl/6.0.3", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}, {name: "neuroimaging", apps: fslCatalog}},
+			wantCode: 1, wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module; there is nothing to download\n"},
+		{name: "find matches a module entry's description", args: []string{"find", "molecular"},
+			catalogs:   []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "gromacs/2025.2\teessi\tchemistry\t\t\n"},
+		{name: "pull refuses a module entry before downloading", args: []string{"pull", "fsl/6.0.3", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}, {name: "neuroimaging", apps: fslCatalog}},
+			wantCode: 1, wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module; there is nothing to download\n"},
 		{name: "find without catalogs", args: []string{"find"}, wantCode: 1, wantStderr: noCatalogs},
 		{name: "find with none in use", args: []string{"find"}, wantCode: 1, wantStderr: noneInUse,
 			catalogs: []testCatalog{{name: "neuroimaging", apps: fslCatalog, unused: true}}},
@@ -339,9 +548,38 @@ func TestRun(t *testing.T) {
 			args:       []string{"find", "fsl"},
 			catalogs:   []testCatalog{{name: "neuroimaging", apps: fslCatalog}, {name: "mylab", apps: labCatalog}},
 			wantStdout: "fsl/6.0.3\tmylab\t\t\t\nfsl/6.0.3\tneuroimaging\timage registration\tyes\t(shadowed)\n"},
+		{name: "an unreadable catalog's hint", args: []string{"find", "fsl"},
+			catalogs: []testCatalog{{name: "a", apps: `{"epoch": {"apps": {"epoch 1:2.0": {"version": "1"}}}}`}, {name: "neuroimaging", apps: fslCatalog}},
+			wantCode: 1, wantStderrHas: "; to stop using it, run: sciget catalog unuse a\n"},
 		{name: "a hidden copy still shadows", args: []string{"find", "fsl"},
 			catalogs:   []testCatalog{{name: "a", apps: hiddenCatalog}, {name: "neuroimaging", apps: fslCatalog}},
 			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t(shadowed)\n"},
+		{name: "a copy for another machine yields to a hidden one for this machine", args: []string{"info", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "a", apps: armCatalog}, {name: "b", apps: hiddenCatalog}},
+			wantStdoutHas: "Catalog:     b (also in: a, shadowed)\n"},
+		{name: "a copy for another machine yields to one for this machine", args: []string{"info", "fsl/6.0.3"},
+			catalogs:      []testCatalog{{name: "a", apps: armCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdoutHas: "Catalog:     neuroimaging (also in: a, shadowed)\n"},
+		{name: "with no copy for this machine, the first listing wins", args: []string{"find", "--all", "fsl"},
+			catalogs:   []testCatalog{{name: "a", apps: armCatalog}, {name: "b", apps: armCatalog}},
+			wantStdout: "fsl/6.0.3\ta\t\t\t\nfsl/6.0.3\tb\t\t\t(shadowed)\n"},
+		{name: "arch_amd64 can name another spelling", args: []string{"find", "fsl"},
+			catalogs: []testCatalog{{name: "a", apps: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "k8"}}}}`}},
+			config:   `{"arch_amd64": ["k8"]}`, wantStdout: "fsl/6.0.3\ta\t\t\t\n"},
+		{name: "hidden settings are not completed", args: []string{"__complete", "config", "get", "arch_"},
+			wantStdout: "arch_from_names\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "a hidden setting changed from its default is listed", args: []string{"config", "list"},
+			config: `{"arch_any": []}`, wantStdoutHas: "arch_any\t[]\tuser\n"},
+		{name: "a hidden setting can still be read", args: []string{"config", "get", "arch_any"},
+			wantStdout: "[\"any\",\"all\",\"noarch\"]\n"},
+		{name: "find --catalog lists a shadowed copy, with no note", args: []string{"find", "--catalog", "neuroimaging", "fsl"},
+			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t\n"},
+		{name: "find --catalog ignores a catalog not refreshed", args: []string{"find", "--catalog", "neuroimaging", "fsl"},
+			catalogs:   []testCatalog{{name: "mylab"}, {name: "neuroimaging", apps: fslCatalog}},
+			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t\n"},
+		{name: "find --catalog empty", args: []string{"find", "--catalog", ""}, catalogs: neuroimaging, wantCode: 2,
+			wantStderr: "sciget: --catalog must not be empty" + usageHint},
 		{name: "find skips catalogs not in use", args: []string{"find", "fsl"},
 			catalogs:   []testCatalog{{name: "mylab", apps: labCatalog, unused: true}, {name: "neuroimaging", apps: fslCatalog}},
 			wantStdout: "fsl/6.0.3\tneuroimaging\timage registration\tyes\t\n"},
@@ -442,9 +680,17 @@ func TestRun(t *testing.T) {
 			args:     []string{"catalog", "add", "--force-update", "neuroimaging", mirrorURL},
 			catalogs: neuroimaging, wantCode: 1, wantStderrHas: "sciget: removing catalog cache: ",
 			wantList: []catalog{{Name: "neuroimaging", URL: mirrorURL, Use: true}}},
-		{name: "catalog add a bad name", args: []string{"catalog", "add", "My Lab", exampleURL("mylab")}, wantCode: 2,
-			wantStderr: "sciget: invalid catalog name \"My Lab\": must be lowercase letters, digits, \"-\" and \"_\", " +
-				"starting with a letter or digit" + usageHint},
+		{name: "catalog add a name differing only in case", args: []string{"catalog", "add", "NeuroImaging", mirrorURL},
+			catalogs: neuroimaging, wantCode: 1,
+			wantStderr: "sciget: catalog \"NeuroImaging\" differs from \"neuroimaging\" only in case; choose another name\n",
+			wantList:   []catalog{{Name: "neuroimaging", URL: exampleURL("neuroimaging"), Use: true}}},
+		{name: "a missing name's hint quotes the catalog", args: []string{"info", "--catalog", "My Lab", "fsl/9"},
+			catalogs: []testCatalog{{name: "My Lab", apps: labCatalog}}, wantCode: 1,
+			wantStderr: "sciget: no container named \"fsl/9\"; to list versions, run: sciget find --catalog 'My Lab' fsl; " +
+				"to update the catalogs, run: sciget refresh\n"},
+		{name: "catalog add a bad name", args: []string{"catalog", "add", "lab:2", exampleURL("mylab")}, wantCode: 2,
+			wantStderr: "sciget: invalid catalog name \"lab:2\": must not have \"/\", \"\\\", \"..\", \":\" " +
+				"or a control character" + usageHint},
 		{name: "catalog add a missing file", args: []string{"catalog", "add", "mylab", "example.org/apps.json"}, wantCode: 1,
 			wantStderr: "sciget: reading catalog: open " + filepath.Join(cwd, "example.org", "apps.json") + ": no such file or directory\n"},
 		{name: "catalog add another scheme", args: []string{"catalog", "add", "mylab", "ftp://example.org/apps.json"}, wantCode: 2,
@@ -568,7 +814,11 @@ func TestRun(t *testing.T) {
 				{name: "sci-neuro", url: placeholderURL, domain: "neuro"}},
 			wantStdoutHas: "fsl/6.0.3"},
 		{name: "catalog add an invalid catalog JSON", args: []string{"catalog", "add", "bad", badURL}, wantCode: 1,
-			wantStderr: "sciget: " + badURL + " is not a valid catalog JSON: schemaVersion must be 1\n"},
+			wantStderr: "sciget: " + badURL + " is not a valid catalog JSON: schemaVersion must be 1 or 2\n"},
+		{name: "catalog add a module catalog", args: []string{"catalog", "add", "eessi", moduleURL},
+			wantStdout: "Catalog \"eessi\" added at the top. Run 'sciget refresh' to download it.\n"},
+		{name: "catalog add a module catalog with a share", args: []string{"catalog", "add", "eessi", moduleURL, "--dir", "/srv/share"},
+			wantCode: 1, wantStderr: "sciget: " + moduleURL + " is a module catalog, which has no share; add it without --dir\n"},
 		{name: "catalog add a relative file", args: []string{"catalog", "add", "rel", relativeURL},
 			wantStdout: "Catalog \"rel\" added at the top. Run 'sciget refresh' to download it.\n",
 			wantList:   []catalog{{Name: "rel", URL: exampleURL("relative"), Use: true}}},
@@ -791,7 +1041,7 @@ func TestRun(t *testing.T) {
 			listFile := filepath.Join(filepath.Dir(configFile), "catalogs.json")
 			t.Setenv("SCIGET_CONFIG", configFile)
 			// The placeholders read these; rows set them through env.
-			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR"} {
+			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "SCIGET_SESSION"} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tt.env {
@@ -803,12 +1053,43 @@ func TestRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			for name, body := range tt.cached {
+				path := filepath.Join(cacheDir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var execArgs []string
 			runApptainer = func(path string, args, env []string) error {
 				execArgs = args
 				return nil
 			}
 			defer func() { runApptainer = execApptainer }()
+			var session []string
+			runSession = func(path string, argv, env []string, lock *os.File) error {
+				dir := ""
+				for _, kv := range env {
+					if v, ok := strings.CutPrefix(kv, "SCIGET_SESSION="); ok {
+						dir = v
+					}
+				}
+				entries, err := os.ReadDir(filepath.Join(dir, "current"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				session = []string{}
+				for _, e := range entries {
+					session = append(session, e.Name())
+				}
+				if tt.sessionStatus != 0 {
+					return exitStatus(tt.sessionStatus)
+				}
+				return nil
+			}
+			defer func() { runSession = runSessionShell }()
 
 			base := ""
 			var requests []string
@@ -872,6 +1153,9 @@ func TestRun(t *testing.T) {
 						if tc.noMirrors {
 							catalogJSON = `{"schemaVersion": 1, "appJsonUrl": "apps.json"}`
 						}
+						if tc.init != "" {
+							catalogJSON = `{"schemaVersion": 2, "appJsonUrl": "apps.json", "init": "` + tc.init + `"}`
+						}
 						if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(catalogJSON), 0o600); err != nil {
 							t.Fatal(err)
 						}
@@ -915,8 +1199,42 @@ func TestRun(t *testing.T) {
 					t.Fatalf("%q exited %d: %s", args, code, out.String())
 				}
 			}
+			sessionDir := ""
+			if tt.session != nil {
+				sessionDir = filepath.Join(cacheDir, "sessions", sessionPrefix()+"t")
+				if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				st := sessionState{Vars: map[string]sessionVar{}, Tools: tt.session}
+				if err := rebuildSession(sessionDir, &st, "/sciget", io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SCIGET_SESSION", sessionDir)
+				t.Setenv("SCIGET_APPLIED", "1")
+			}
 			var stdout, stderr bytes.Buffer
 			code := run(tt.args, &stdout, &stderr)
+			if sessionDir != "" {
+				if entries, err := os.ReadDir(filepath.Join(sessionDir, "current")); err == nil {
+					session = []string{}
+					for _, e := range entries {
+						session = append(session, e.Name())
+					}
+				}
+				if tt.wantTools != nil {
+					st, err := readSession(sessionDir)
+					var names []string
+					for _, tool := range st.Tools {
+						names = append(names, tool.Name)
+					}
+					if err != nil || !slices.Equal(names, tt.wantTools) {
+						t.Errorf("session tools %q, %v; want %q", names, err, tt.wantTools)
+					}
+				}
+			}
+			if tt.wantSession != nil && !slices.Equal(session, tt.wantSession) {
+				t.Errorf("session commands = %q, want %q", session, tt.wantSession)
+			}
 			paths := strings.NewReplacer("<store>", store, "<cwd>", physicalCwd)
 			if tt.wantExec != nil {
 				want := slices.Clone(tt.wantExec)
@@ -1005,9 +1323,6 @@ func TestRun(t *testing.T) {
 				}
 				names := []string{}
 				for _, e := range entries {
-					if !e.IsDir() && strings.HasSuffix(e.Name(), ".lock") {
-						continue
-					}
 					names = append(names, e.Name()[:strings.LastIndex(e.Name(), "-")])
 				}
 				slices.Sort(names)
@@ -1071,538 +1386,5 @@ func TestExitCode(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", got, tt.wantStderr)
 			}
 		})
-	}
-}
-
-func TestFindArchFiltering(t *testing.T) {
-	const mixedCatalog = `{
-		"amico": {"categories": ["diffusion imaging"], "apps": {
-			"amico 2.1.0": {"version": "20250628", "image": "amico_2.1.0"},
-			"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "aarch64"}
-		}},
-		"fsl": {"categories": ["image registration"], "apps": {
-			"fsl 6.0.7": {"version": "20260101", "architecture": "x86_64"}
-		}},
-		"fsl_arm64": {"categories": ["image registration"], "apps": {
-			"fsl_arm64 6.0.7.23": {"version": "20261013", "image": "fsl_arm64_6.0.7.23"}
-		}}
-	}`
-
-	base := t.TempDir()
-	setConfigHome(t, filepath.Join(base, "config"))
-	setCacheHome(t, filepath.Join(base, "cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
-	t.Setenv("SCIGET_CONFIG", "")
-	t.Setenv("SCIGET_SYSTEM_DIR", filepath.Join(base, "system"))
-
-	cat := catalog{Name: "neuroimaging", URL: exampleURL("neuroimaging"), Use: true}
-	listPath, err := catalogListPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCatalogList(listPath, []catalog{cat}, false); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir, err := defaultValue("cache_dir")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := cat.dir(cacheDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(mixedCatalog), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("x86_64 hides visible arm64 tools and versions", func(t *testing.T) {
-		withHostArch(t, "x86_64")
-		var out, errBuf bytes.Buffer
-		if code := run([]string{"find"}, &out, &errBuf); code != 0 {
-			t.Fatalf("find failed (%d): %s", code, errBuf.String())
-		}
-		want := "amico/2.1.0\tneuroimaging\tdiffusion imaging\t\t\n" +
-			"fsl/6.0.7\tneuroimaging\timage registration\t\t\n"
-		if out.String() != want {
-			t.Errorf("find stdout =\n%s\nwant\n%s", out.String(), want)
-		}
-
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"find", "--all"}, &out, &errBuf); code != 0 {
-			t.Fatalf("find --all failed (%d): %s", code, errBuf.String())
-		}
-		wantAll := "amico/2.1.0\tneuroimaging\tdiffusion imaging\t\t\n" +
-			"amico/2.1.0_arm64\tneuroimaging\tdiffusion imaging\t\t\n" +
-			"fsl/6.0.7\tneuroimaging\timage registration\t\t\n" +
-			"fsl_arm64/6.0.7.23\tneuroimaging\timage registration\t\t\n"
-		if out.String() != wantAll {
-			t.Errorf("find --all stdout =\n%s\nwant\n%s", out.String(), wantAll)
-		}
-
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"__complete", "info", "fsl"}, &out, &errBuf); code != 0 {
-			t.Fatalf("__complete failed (%d): %s", code, errBuf.String())
-		}
-		if out.String() != "fsl/\n:6\n" {
-			t.Errorf("__complete info fsl =\n%s\nwant fsl/ only", out.String())
-		}
-	})
-
-	t.Run("aarch64 hides explicit x86_64 and shows arm64", func(t *testing.T) {
-		withHostArch(t, "aarch64")
-		var out, errBuf bytes.Buffer
-		if code := run([]string{"find"}, &out, &errBuf); code != 0 {
-			t.Fatalf("find failed (%d): %s", code, errBuf.String())
-		}
-		want := "amico/2.1.0\tneuroimaging\tdiffusion imaging\t\t\n" +
-			"amico/2.1.0_arm64\tneuroimaging\tdiffusion imaging\t\t\n" +
-			"fsl_arm64/6.0.7.23\tneuroimaging\timage registration\t\t\n"
-		if out.String() != want {
-			t.Errorf("find stdout =\n%s\nwant\n%s", out.String(), want)
-		}
-	})
-}
-
-func TestArchCatalogPrecedence(t *testing.T) {
-	const firstApps = `{
-		"shared": {"apps": {"shared 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"hid": {"apps": {"hid 1.0": {"version": "20260101", "architecture": "x86_64", "show_in_applist": false}}},
-		"armonly": {"apps": {"armonly 1.0": {"version": "20260101", "architecture": "aarch64"}}}
-	}`
-	const secondApps = `{
-		"shared": {"apps": {"shared 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"hid": {"apps": {"hid 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"armonly": {"apps": {"armonly 1.0": {"version": "20260202", "architecture": "aarch64"}}}
-	}`
-
-	base := t.TempDir()
-	setConfigHome(t, filepath.Join(base, "config"))
-	setCacheHome(t, filepath.Join(base, "cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
-	t.Setenv("SCIGET_CONFIG", "")
-	t.Setenv("SCIGET_SYSTEM_DIR", filepath.Join(base, "system"))
-
-	cats := []catalog{
-		{Name: "first", URL: exampleURL("first"), Use: true},
-		{Name: "second", URL: exampleURL("second"), Use: true},
-	}
-	listPath, err := catalogListPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCatalogList(listPath, cats, false); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir, err := defaultValue("cache_dir")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, apps := range []string{firstApps, secondApps} {
-		dir := cats[i].dir(cacheDir)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	withHostArch(t, "x86_64")
-
-	// Incompatible earlier entry must not shadow a compatible later entry.
-	var out, errBuf bytes.Buffer
-	if code := run([]string{"find", "shared"}, &out, &errBuf); code != 0 {
-		t.Fatalf("find shared failed (%d): %s", code, errBuf.String())
-	}
-	if want := "shared/1.0\tsecond\t\t\t\n"; out.String() != want {
-		t.Errorf("find shared =\n%q\nwant\n%q", out.String(), want)
-	}
-
-	// find --all marks the incompatible first copy shadowed and the compatible second unshadowed.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"find", "--all", "shared"}, &out, &errBuf); code != 0 {
-		t.Fatalf("find --all shared failed (%d): %s", code, errBuf.String())
-	}
-	wantAll := "shared/1.0\tfirst\t\t\t(shadowed)\nshared/1.0\tsecond\t\t\t\n"
-	if out.String() != wantAll {
-		t.Errorf("find --all shared =\n%q\nwant\n%q", out.String(), wantAll)
-	}
-
-	// Exact lookup (info) and completion resolve to the compatible second catalog.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"info", "shared/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info shared/1.0 failed (%d): %s", code, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Catalog:     second (also in: first, shadowed)") ||
-		!strings.Contains(out.String(), "20260202") {
-		t.Errorf("info shared/1.0 should resolve compatible second catalog:\n%s", out.String())
-	}
-
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"__complete", "info", "shared/"}, &out, &errBuf); code != 0 {
-		t.Fatalf("__complete shared/ failed (%d): %s", code, errBuf.String())
-	}
-	if want := "shared/1.0\tbuilt 20260202\n:4\n"; out.String() != want {
-		t.Errorf("__complete shared/ = %q, want %q", out.String(), want)
-	}
-
-	// TUI sees shared/1.0 from second, not hidden by first's incompatible copy.
-	cs, err := readContainers()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := newModel(tuiSettings{cacheDir: t.TempDir()}, cs, nil, tuiState{})
-	if !slices.Equal(m.apps, []string{"shared"}) || m.byTool["shared"][0].catalog != "second" {
-		t.Errorf("TUI apps = %v, shared = %+v", m.apps, m.byTool["shared"])
-	}
-
-	// A hidden compatible entry in first still shadows a visible compatible entry in second.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"find", "hid"}, &out, &errBuf); code != 0 {
-		t.Fatalf("find hid failed (%d): %s", code, errBuf.String())
-	}
-	if want := "hid/1.0\tsecond\t\t\t(shadowed)\n"; out.String() != want {
-		t.Errorf("find hid = %q, want %q", out.String(), want)
-	}
-
-	// When no catalog has a compatible copy, explicit lookup falls back to the first catalog.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"info", "armonly/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info armonly/1.0 failed (%d): %s", code, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Catalog:     first (also in: second, shadowed)") {
-		t.Errorf("info armonly/1.0 should fall back to first catalog:\n%s", out.String())
-	}
-}
-
-func TestAmbiguousLocalStoreGuard(t *testing.T) {
-	armBody := []byte("arm64-image-bytes")
-	x86Body := []byte("x8664-image-bytes")
-	armSum := sha256.Sum256(armBody)
-	x86Sum := sha256.Sum256(x86Body)
-	armHex := hex.EncodeToString(armSum[:])
-	x86Hex := hex.EncodeToString(x86Sum[:])
-
-	firstApps := fmt.Sprintf(`{
-		"same": {"apps": {"same 1.0": {"version": "20260101", "architecture": "aarch64", "sha256": %q}}},
-		"samesandbox": {"apps": {"samesandbox 1.0": {"version": "20260101", "architecture": "aarch64", "sha256": %q}}},
-		"sifonly": {"apps": {"sifonly 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"omitted": {"apps": {"omitted 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"anycur": {"apps": {"anycur 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"anyold": {"apps": {"anyold 1.0": {"version": "20250101", "architecture": "aarch64"}}},
-		"oldshare": {"apps": {"oldshare 1.0": {"version": "20250101", "architecture": "aarch64"}}},
-		"oldsandbox": {"apps": {"oldsandbox 1.0": {"version": "20250101", "architecture": "aarch64"}}},
-		"oldsharedsandbox": {"apps": {"oldsharedsandbox 1.0": {"version": "20250101", "architecture": "aarch64"}}}
-	}`, armHex, armHex)
-	secondApps := fmt.Sprintf(`{
-		"same": {"apps": {"same 1.0": {"version": "20260101", "architecture": "x86_64", "sha256": %q}}},
-		"samesandbox": {"apps": {"samesandbox 1.0": {"version": "20260101", "architecture": "x86_64", "sha256": %q}}},
-		"sifonly": {"apps": {"sifonly 1.0": {"version": "20260101", "architecture": "x86_64"}}},
-		"omitted": {"apps": {"omitted 1.0": {"version": "20260101"}}},
-		"anycur": {"apps": {"anycur 1.0": {"version": "20260101", "architecture": "any"}}},
-		"anyold": {"apps": {"anyold 1.0": {"version": "20260202", "architecture": "any"}}},
-		"oldshare": {"apps": {"oldshare 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"oldlocal": {"apps": {"oldlocal 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"oldsandbox": {"apps": {"oldsandbox 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"oldsharedsandbox": {"apps": {"oldsharedsandbox 1.0": {"version": "20260202", "architecture": "x86_64"}}},
-		"loong": {"apps": {"loong 1.0": {"version": "20260101"}}}
-	}`, x86Hex, x86Hex)
-	thirdApps := `{
-		"oldsharedsandbox": {"apps": {"oldsharedsandbox 1.0": {"version": "20250101", "architecture": "x86_64"}}}
-	}`
-
-	base := t.TempDir()
-	setConfigHome(t, filepath.Join(base, "config"))
-	setCacheHome(t, filepath.Join(base, "cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
-	t.Setenv("SCIGET_CONFIG", "")
-	t.Setenv("SCIGET_SYSTEM_DIR", filepath.Join(base, "system"))
-	shareDir := filepath.Join(base, "share")
-
-	cats := []catalog{
-		{Name: "first", URL: exampleURL("first"), Use: true},
-		{Name: "second", URL: exampleURL("second"), Dir: shareDir, Use: true},
-		{Name: "third", URL: exampleURL("third"), Use: true},
-	}
-	listPath, err := catalogListPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCatalogList(listPath, cats, false); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir, err := defaultValue("cache_dir")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, apps := range []string{firstApps, secondApps, thirdApps} {
-		dir := cats[i].dir(cacheDir)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Pre-populate container_dir with the ARM image for same/1.0 on the same build date.
-	storeDir, err := defaultValue("container_dir")
-	if err != nil {
-		t.Fatal(err)
-	}
-	samePath := filepath.Join(storeDir, "same_1.0_20260101", "same_1.0_20260101.simg")
-	if err := os.MkdirAll(filepath.Dir(samePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(samePath, armBody, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pre-populate container_dir with ARM64 SIF headers for sifonly/1.0, omitted/1.0, and oldlocal/1.0 (unlisted date).
-	armSIF := make([]byte, 64)
-	copy(armSIF[32:], "SIF_MAGIC\x00")
-	copy(armSIF[42:], "01\x00")
-	copy(armSIF[45:], "04") // aarch64
-	for _, rel := range []string{
-		"sifonly_1.0_20260101/sifonly_1.0_20260101.simg",
-		"omitted_1.0_20260101/omitted_1.0_20260101.simg",
-		"anycur_1.0_20260101/anycur_1.0_20260101.simg",
-		"anyold_1.0_20250101/anyold_1.0_20250101.simg",
-		"oldlocal_1.0_20240101/oldlocal_1.0_20240101.simg",
-	} {
-		p := filepath.Join(storeDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, armSIF, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Create local sandbox directories on dates listed by an incompatible catalog
-	// (current shared date, older foreign-only date, and older shared date).
-	for _, rel := range []string{
-		"samesandbox_1.0_20260101/samesandbox_1.0_20260101.simg",
-		"oldsandbox_1.0_20250101/oldsandbox_1.0_20250101.simg",
-		"oldsharedsandbox_1.0_20250101/oldsharedsandbox_1.0_20250101.simg",
-	} {
-		if err := os.MkdirAll(filepath.Join(storeDir, filepath.FromSlash(rel)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Create a LoongArch (code "13") SIF fixture for loong/1.0 (omitted architecture).
-	loongSIF := make([]byte, 64)
-	copy(loongSIF[32:], "SIF_MAGIC\x00")
-	copy(loongSIF[42:], "01\x00")
-	copy(loongSIF[45:], "13") // loong64
-	loongPath := filepath.Join(storeDir, "loong_1.0_20260101", "loong_1.0_20260101.simg")
-	if err := os.MkdirAll(filepath.Dir(loongPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(loongPath, loongSIF, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Put a valid older x86_64 image on second's share on 20250101 (same date first lists ARM64).
-	oldSharePath := filepath.Join(shareDir, "oldshare_1.0_20250101", "oldshare_1.0_20250101.simg")
-	if err := os.MkdirAll(filepath.Dir(oldSharePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(oldSharePath, x86Body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	withHostArch(t, "x86_64")
-
-	// info must not report the ARM cached file as the native x86_64 image.
-	var out, errBuf bytes.Buffer
-	if code := run([]string{"info", "same/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info same/1.0 failed: %s", errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Catalog:     second") || !strings.Contains(out.String(), "Location:    not on this machine") {
-		t.Errorf("info same/1.0 should reject foreign-checksum cached image:\n%s", out.String())
-	}
-
-	// storePath (used by install) must also reject the foreign-checksum cached image.
-	cfg, err := readConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, err := readContainers()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sameC, err := lookupContainer(cs, "same/1.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sp, err := storePath(cfg, sameC); err != nil || sp != "" {
-		t.Errorf("storePath(same/1.0) = %q, %v; want empty for foreign cached image", sp, err)
-	}
-
-	// SIF header arch mismatch rejects foreign cached images both with explicit and omitted architecture,
-	// and rejects older local ARM64 SIFs on unlisted dates.
-	for _, name := range []string{"sifonly/1.0", "omitted/1.0", "anycur/1.0", "anyold/1.0", "oldlocal/1.0", "samesandbox/1.0", "oldsandbox/1.0", "oldsharedsandbox/1.0", "loong/1.0"} {
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"info", name}, &out, &errBuf); code != 0 {
-			t.Fatalf("info %s failed: %s", name, errBuf.String())
-		}
-		if !strings.Contains(out.String(), "Location:    not on this machine") {
-			t.Errorf("info %s should reject foreign-arch SIF header:\n%s", name, out.String())
-		}
-	}
-
-	// Older build on the selected catalog's share must NOT be skipped just because another catalog listed ARM64 on that date.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"info", "oldshare/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info oldshare/1.0 failed: %s", errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Location:    "+oldSharePath+" (an older build)") {
-		t.Errorf("info oldshare/1.0 should find older share build:\n%s", out.String())
-	}
-
-	// Replacing same/1.0 with the matching x86_64 bytes makes info and storePath accept it.
-	if err := os.WriteFile(samePath, x86Body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"info", "same/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info same/1.0 failed after native write: %s", errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Location:    "+samePath) {
-		t.Errorf("info same/1.0 should accept matching native image:\n%s", out.String())
-	}
-	if sp, err := storePath(cfg, sameC); err != nil || sp != samePath {
-		t.Errorf("storePath(same/1.0) after native write = %q, %v; want %q", sp, err, samePath)
-	}
-}
-
-func TestPullAmbiguousStoreGuards(t *testing.T) {
-	withHostArch(t, "x86_64")
-	var requests int
-	x86SIF := make([]byte, 64)
-	copy(x86SIF[32:], "SIF_MAGIC\x00")
-	copy(x86SIF[42:], "01\x00")
-	copy(x86SIF[45:], "02") // x86_64
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if strings.HasPrefix(r.URL.Path, "/verified_") {
-			_, _ = w.Write(x86SIF)
-			return
-		}
-		_, _ = w.Write([]byte("not-a-sif-and-no-checksum"))
-	}))
-	defer srv.Close()
-
-	base := t.TempDir()
-	setConfigHome(t, filepath.Join(base, "config"))
-	setCacheHome(t, filepath.Join(base, "cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
-	t.Setenv("SCIGET_SYSTEM_DIR", filepath.Join(base, "system"))
-	cfgPath := filepath.Join(base, "config.json")
-	t.Setenv("SCIGET_CONFIG", cfgPath)
-	storeDir := filepath.Join(base, "containers")
-	if err := writeConfig(cfgPath, map[string]string{
-		"container_dir":  storeDir,
-		"apptainer_path": "true",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	firstApps := `{
-		"sandbox": {"apps": {"sandbox 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"unverified": {"apps": {"unverified 1.0": {"version": "20260101", "architecture": "aarch64"}}},
-		"verified": {"apps": {"verified 1.0": {"version": "20260101", "architecture": "aarch64"}}}
-	}`
-	secondApps := `{
-		"sandbox": {"apps": {"sandbox 1.0": {"version": "20260101", "architecture": "x86_64"}}},
-		"unverified": {"apps": {"unverified 1.0": {"version": "20260101", "architecture": "x86_64"}}},
-		"verified": {"apps": {"verified 1.0": {"version": "20260101", "architecture": "x86_64"}}}
-	}`
-	catMeta := fmt.Sprintf(`{"schemaVersion": 1, "appJsonUrl": "apps.json", "downloadUrls": [%q]}`, srv.URL+"/{file}")
-	cats := []catalog{
-		{Name: "first", URL: exampleURL("first"), Use: true},
-		{Name: "second", URL: exampleURL("second"), Use: true},
-	}
-	listPath, err := catalogListPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCatalogList(listPath, cats, false); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir, err := defaultValue("cache_dir")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, apps := range []string{firstApps, secondApps} {
-		dir := cats[i].dir(cacheDir)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(catMeta), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// 1. Sandbox occupying dest fails before downloading and tells the user which sandbox to move.
-	sandboxDest := filepath.Join(storeDir, "sandbox_1.0_20260101", "sandbox_1.0_20260101.simg")
-	if err := os.MkdirAll(sandboxDest, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var out, errBuf bytes.Buffer
-	if code := run([]string{"pull", "sandbox/1.0"}, &out, &errBuf); code == 0 {
-		t.Fatalf("pull sandbox/1.0 unexpectedly succeeded: out=%s", out.String())
-	}
-	if requests != 0 {
-		t.Errorf("pull downloaded %d times despite sandbox directory at dest", requests)
-	}
-	if !strings.Contains(errBuf.String(), sandboxDest) || !strings.Contains(errBuf.String(), "is a directory") {
-		t.Errorf("unexpected sandbox error:\n%s", errBuf.String())
-	}
-
-	// 2. Shared-date download without checksum or valid SIF header is rejected instead of published.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"pull", "unverified/1.0"}, &out, &errBuf); code == 0 {
-		t.Fatalf("pull unverified/1.0 unexpectedly succeeded: out=%s", out.String())
-	}
-	if !strings.Contains(errBuf.String(), "does not verify") {
-		t.Errorf("expected verification error, got:\n%s", errBuf.String())
-	}
-	unverifiedDest := filepath.Join(storeDir, "unverified_1.0_20260101", "unverified_1.0_20260101.simg")
-	if _, err := os.Stat(unverifiedDest); !os.IsNotExist(err) {
-		t.Errorf("rejected download should not be published at %s", unverifiedDest)
-	}
-
-	// 3. Shared-date download with a matching x86_64 SIF header succeeds and info reports it present.
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"pull", "verified/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("pull verified/1.0 failed (%d): %s", code, errBuf.String())
-	}
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"info", "verified/1.0"}, &out, &errBuf); code != 0 {
-		t.Fatalf("info verified/1.0 failed: %s", errBuf.String())
-	}
-	verifiedDest := filepath.Join(storeDir, "verified_1.0_20260101", "verified_1.0_20260101.simg")
-	if !strings.Contains(out.String(), "Location:    "+verifiedDest) {
-		t.Errorf("info verified/1.0 should report published image:\n%s", out.String())
 	}
 }

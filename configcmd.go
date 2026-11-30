@@ -113,7 +113,7 @@ func completeConfigKeys(cmd *cobra.Command, args []string, toComplete string) ([
 	}
 	var names []string
 	for _, key := range configKeys {
-		if strings.HasPrefix(key.name, toComplete) {
+		if !key.hidden && strings.HasPrefix(key.name, toComplete) {
 			names = append(names, key.name)
 		}
 	}

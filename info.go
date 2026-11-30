@@ -8,18 +8,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// containerInfo holds the display values for one container.
+// containerInfo holds the display values for one container, or for a
+// module catalog's entry when module is set.
 type containerInfo struct {
 	name, catalog, build, categories, licence, doi, gui, location string
+
+	module                                bool
+	description, modules, init, load, run string
 }
 
-// readContainerInfo returns a winner's metadata and local location.
-func readContainerInfo(name string) (containerInfo, error) {
-	containers, err := readContainers()
+// readContainerInfo returns a winner's metadata and local location, from
+// catalogName alone when it is not "".
+func readContainerInfo(catalogName, name string) (containerInfo, error) {
+	containers, err := readContainers(catalogName)
 	if err != nil {
 		return containerInfo{}, err
 	}
-	c, err := lookupContainer(containers, name)
+	c, err := lookupContainer(containers, name, catalogName)
 	if err != nil {
 		return containerInfo{}, err
 	}
@@ -40,6 +45,13 @@ func readContainerInfo(name string) (containerInfo, error) {
 	}
 	if info.categories == "" {
 		info.categories = "(none)"
+	}
+	if len(c.modules) > 0 {
+		cfg, err := readConfig()
+		if err != nil {
+			return containerInfo{}, err
+		}
+		return moduleEntryInfo(cfg, info, c), nil
 	}
 	if info.licence == "" {
 		info.licence = "(not stated)"
@@ -69,15 +81,44 @@ func readContainerInfo(name string) (containerInfo, error) {
 	return info, nil
 }
 
+// moduleEntryInfo fills info's module fields from c, a module catalog's entry.
+func moduleEntryInfo(cfg config, info containerInfo, c container) containerInfo {
+	info.module = true
+	info.description = c.description
+	if info.description == "" {
+		info.description = "(none)"
+	}
+	info.modules = strings.Join(c.modules, " ")
+	info.init = c.init
+	if problem := initProblem(cfg, c.init); problem != "" {
+		info.init += " (" + problem + ")"
+	}
+	info.load = loadLine(c)
+	info.run = shellJoin([]string{"sciget", "exec", "--catalog", c.catalog, c.name()}) + " <command>"
+	return info
+}
+
 func newInfoCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:               "info <tool/version>",
 		Short:             "Show a container's details and location",
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			info, err := readContainerInfo(args[0])
+			catalogName, err := catalogFlag(cmd)
 			if err != nil {
+				return err
+			}
+			info, err := readContainerInfo(catalogName, args[0])
+			if err != nil {
+				return err
+			}
+			if info.module {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(),
+					"%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n",
+					"Name:", info.name, "Catalog:", info.catalog, "Description:", info.description,
+					"Categories:", info.categories, "Modules:", info.modules, "Init:", info.init,
+					"Load:", info.load, "Run:", info.run)
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(),
@@ -88,4 +129,6 @@ func newInfoCommand() *cobra.Command {
 			return err
 		},
 	}
+	addCatalogFlag(cmd)
+	return cmd
 }

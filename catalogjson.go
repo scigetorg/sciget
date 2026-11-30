@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -15,35 +16,41 @@ import (
 // catalogJSON is a catalog's own file: where its apps list is and which
 // mirrors serve its containers. Without an apps list it is an empty
 // catalog; without mirrors its containers come only from a share (--dir).
-// Other keys (including EESSI fields) are ignored here so older caches with
-// malformed EESSI fields never break ordinary container commands.
+// With init (schemaVersion 2) it is a module catalog: its entries are host
+// modules, set up by sourcing init. Other keys are ignored.
 type catalogJSON struct {
 	SchemaVersion int      `json:"schemaVersion"`
 	Title         string   `json:"title"`
 	Description   string   `json:"description"`
 	AppJSONURL    string   `json:"appJsonUrl"`
 	DownloadURLs  []string `json:"downloadUrls"`
+	Init          string   `json:"init"`
 }
 
-// catalogEESSIJSON holds the optional EESSI fields of a catalog JSON, decoded
-// separately from catalogJSON on add/refresh and EESSI subcommands.
-type catalogEESSIJSON struct {
-	EESSICatalogURL string   `json:"eessiCatalogUrl"`
-	EESSIStacks     []string `json:"eessi_stacks"`
-}
-
-// parseCatalogJSON returns the catalog JSON in data, checked for container
-// catalog fields alone.
+// parseCatalogJSON returns the catalog JSON in data, checked.
 func parseCatalogJSON(data []byte) (catalogJSON, error) {
 	var c catalogJSON
 	if err := json.Unmarshal(data, &c); err != nil {
 		return catalogJSON{}, err
 	}
 	switch {
-	case c.SchemaVersion > 1:
+	case c.SchemaVersion > 2:
 		return catalogJSON{}, fmt.Errorf("schemaVersion %d needs a newer sciget", c.SchemaVersion)
-	case c.SchemaVersion != 1:
-		return catalogJSON{}, errors.New("schemaVersion must be 1")
+	case c.SchemaVersion != 1 && c.SchemaVersion != 2:
+		return catalogJSON{}, errors.New("schemaVersion must be 1 or 2")
+	case c.SchemaVersion == 1 && c.Init != "":
+		return catalogJSON{}, errors.New("init needs schemaVersion 2")
+	case c.SchemaVersion == 2 && c.Init == "":
+		return catalogJSON{}, errors.New("schemaVersion 2 needs init")
+	case c.SchemaVersion == 2 && c.AppJSONURL == "":
+		return catalogJSON{}, errors.New("a module catalog needs appJsonUrl")
+	case c.SchemaVersion == 2 && len(c.DownloadURLs) > 0:
+		return catalogJSON{}, errors.New("a module catalog has no downloadUrls")
+	}
+	if c.Init != "" {
+		if err := checkHostPath(c.Init); err != nil {
+			return catalogJSON{}, fmt.Errorf("init %q %w", printable(c.Init), err)
+		}
 	}
 	for _, u := range c.DownloadURLs {
 		if err := checkDownloadURL(u); err != nil {
@@ -53,65 +60,18 @@ func parseCatalogJSON(data []byte) (catalogJSON, error) {
 	return c, nil
 }
 
-// parseCatalogEESSI decodes and validates the optional EESSI fields in a
-// catalog JSON document.
-func parseCatalogEESSI(data []byte) (catalogEESSIJSON, error) {
-	var e catalogEESSIJSON
-	if err := json.Unmarshal(data, &e); err != nil {
-		return catalogEESSIJSON{}, err
-	}
-	if err := checkEESSIStacks(e.EESSIStacks); err != nil {
-		return catalogEESSIJSON{}, err
-	}
-	return e, nil
-}
-
-func checkEESSIStacks(stacks []string) error {
-	for _, stack := range stacks {
-		if !eessiStackPattern.MatchString(stack) {
-			return fmt.Errorf("invalid eessi_stacks entry %q", stack)
-		}
-	}
-	return nil
-}
-
 // checkCatalogJSON returns the catalog JSON in data, read from base, and
 // the link to its apps list, or "" for an empty catalog.
 func checkCatalogJSON(data []byte, base string) (catalogJSON, string, error) {
 	c, err := parseCatalogJSON(data)
-	if err != nil {
-		return catalogJSON{}, "", err
-	}
-	e, err := parseCatalogEESSI(data)
-	if err != nil {
-		return catalogJSON{}, "", err
-	}
-	if e.EESSICatalogURL != "" {
-		if _, err := resolveLink(base, e.EESSICatalogURL); err != nil {
-			return catalogJSON{}, "", fmt.Errorf("eessiCatalogUrl: %w", err)
-		}
-	}
-	if c.AppJSONURL == "" {
-		return c, "", nil
+	if err != nil || c.AppJSONURL == "" {
+		return c, "", err
 	}
 	apps, err := resolveLink(base, c.AppJSONURL)
 	if err != nil {
 		return catalogJSON{}, "", fmt.Errorf("appJsonUrl: %w", err)
 	}
 	return c, apps, nil
-}
-
-// resolveEESSILink returns the resolved link for e.EESSICatalogURL relative to
-// base, or "" when no EESSI catalog is configured.
-func resolveEESSILink(e catalogEESSIJSON, base string) (string, error) {
-	if e.EESSICatalogURL == "" {
-		return "", nil
-	}
-	link, err := resolveLink(base, e.EESSICatalogURL)
-	if err != nil {
-		return "", fmt.Errorf("eessiCatalogUrl: %w", err)
-	}
-	return link, nil
 }
 
 // isURL reports whether link is a URL rather than a local path.
@@ -194,4 +154,19 @@ func onceReader(client *http.Client, maxSize int64) func(link string) ([]byte, s
 		}
 		return r.data, r.base, r.err
 	}
+}
+
+// checkHostPath checks p is a path on a Linux host: absolute, clean (so no
+// ".." element) and printable. It uses package path, not filepath, so a
+// catalog reads the same on any OS.
+func checkHostPath(p string) error {
+	switch {
+	case !strings.HasPrefix(p, "/"):
+		return errors.New("must be an absolute path")
+	case path.Clean(p) != p:
+		return errors.New("must be a clean path, without \"..\", \".\" or a trailing \"/\"")
+	case printable(p) != p:
+		return errors.New("has a control character")
+	}
+	return nil
 }

@@ -19,9 +19,8 @@ import (
 // pending is a launch clicked while its container's location was still
 // being checked.
 type pending struct {
-	name  string
-	kind  string
-	entry int
+	name string
+	btn  int
 }
 
 // Messages a launch produces, each carrying its launch id.
@@ -57,76 +56,68 @@ type (
 	}
 )
 
-// launch starts a terminal session, container shell, or GUI entry for the
-// selected container once it is verified on this machine.
-func (m *model) launch(kind string, entry int) tea.Cmd {
+// launch starts button i of the selected container: the terminal, or a
+// GUI entry once a display answers.
+func (m *model) launch(i int) tea.Cmd {
 	c, ok := m.selected()
-	if !ok {
-		return nil
-	}
-	if kind == "gui" && (entry < 0 || entry >= len(c.entries)) {
+	if !ok || i >= m.buttonCount() {
 		return nil
 	}
 	switch loc := m.location; {
+	case len(c.modules) > 0:
+		// Nothing to download: sciget shell says if the init is missing.
 	case strings.HasPrefix(loc, notHere):
 		return m.requestPull(c)
 	case loc == checking || loc == "":
-		m.waiting = &pending{name: c.name(), kind: kind, entry: entry}
+		m.waiting = &pending{c.name(), i}
 		m.notice = &callout{state: "starting", detail: "Checking " + c.name() + " is on this machine…"}
 		return nil
 	case !strings.HasPrefix(loc, onHere):
 		m.notice = &callout{state: "failed", detail: "Couldn't check " + c.name() + " is on this machine: " + strings.TrimPrefix(loc, "couldn't check: ")}
 		return nil
 	}
-	m.closeOverlay()
 	m.nextID++
 	m.notice = nil
 	l := launch{id: m.nextID, name: c.name(), state: "starting", at: time.Now()}
-	switch kind {
-	case "terminal":
-		tools := m.sessionToolsFor(c)
-		l.action = "Terminal"
-		if len(tools) > 1 {
-			l.detail = "Starting session (" + strings.Join(tools, ", ") + ")…"
-		} else {
-			l.detail = "Starting a shell with " + c.name() + "…"
-		}
-		m.launches = append([]launch{l}, m.launches...)
-		argv := append([]string{"shell", "--"}, tools...)
-		readyDir := ""
-		if dir, err := os.MkdirTemp("", "sciget-ready-*"); err == nil {
-			if os.Chmod(dir, 0o700) == nil {
-				readyDir = dir
-			} else {
-				os.RemoveAll(dir)
-			}
-		}
-		run := &shellRun{cmd: exec.Command(m.s.self, argv...), name: c.name(), check: m.s.launchCheck, readyDir: readyDir}
-		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
-	case "container":
-		l.action, l.detail = "Container shell", "Starting a container shell in "+c.name()+"…"
-		m.launches = append([]launch{l}, m.launches...)
-		run := &shellRun{cmd: exec.Command(m.s.self, "apptainer", "shell", "--", c.name()), name: c.name(), check: m.s.launchCheck}
-		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
-	case "gui":
-		e := c.entries[entry]
-		l.action = "Open " + strings.TrimSuffix(e.label, "GUI")
-		l.argv = append([]string{m.s.self, "apptainer", "exec", "--", c.name()}, strings.Fields(e.exec)...)
-		l.detail = "Starting " + l.action[len("Open "):] + "…"
-		m.launches = append([]launch{l}, m.launches...)
-		display := os.Getenv("DISPLAY")
-		switch {
-		case display == "":
-			m.finish(l.id, "failed", "No display is set")
-		case m.desktopBusy:
-			m.queue = append(m.queue, l.id)
+	b := m.buttons()[i]
+	if b.kind == "terminal" || b.kind == "container" {
+		run := &shellRun{name: c.name(), check: m.s.launchCheck}
+		switch others := m.stagedWithout(c); {
+		case b.kind == "container":
+			l.action, l.detail = "Container shell", "Starting a shell in "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--container", "--catalog", c.catalog, "--", c.name()}
+		case len(c.modules) > 0:
+			l.action, l.detail = "Terminal", "Starting a shell with "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
+		case len(others) > 0:
+			// The TUI lists only the winning copy of a name, so names suffice.
+			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+" and "+strings.Join(others, ", ")+"…"
+			l.argv = append(append([]string{m.s.self, "shell", "--"}, others...), c.name())
+			run.ready = true
 		default:
-			return func() tea.Msg { return displayMsg{l.id, displayLive(display)} }
+			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
+			run.ready = true
 		}
-		return nil
-	default:
-		return nil
+		run.cmd = exec.Command(l.argv[0], l.argv[1:]...)
+		m.launches = append([]launch{l}, m.launches...)
+		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
 	}
+	e := c.entries[b.entry]
+	l.action = "Open " + strings.TrimSuffix(e.label, "GUI")
+	l.argv = append([]string{m.s.self, "exec", "--catalog", c.catalog, "--", c.name()}, strings.Fields(e.exec)...)
+	l.detail = "Starting " + l.action[len("Open "):] + "…"
+	m.launches = append([]launch{l}, m.launches...)
+	display := os.Getenv("DISPLAY")
+	switch {
+	case display == "":
+		m.finish(l.id, "failed", "No display is set")
+	case m.desktopBusy:
+		m.queue = append(m.queue, l.id)
+	default:
+		return func() tea.Msg { return displayMsg{l.id, displayLive(display)} }
+	}
+	return nil
 }
 
 // handleLaunch moves launches on as their messages arrive. The exit is
