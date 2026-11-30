@@ -12,12 +12,14 @@ func TestReadContainerInfo(t *testing.T) {
 		name     string
 		local    bool
 		shadowed bool
+		pinned   bool // --catalog neuro, with lab also listing fsl
 		statErr  bool
 		noCats   bool
 	}{
 		{name: "missing container"},
 		{name: "local container", local: true},
 		{name: "shadowed metadata is excluded", shadowed: true},
+		{name: "--catalog shows that catalog alone", shadowed: true, pinned: true},
 		{name: "stat error is returned", local: true, statErr: true},
 		{name: "no categories", noCats: true},
 	} {
@@ -81,9 +83,15 @@ func TestReadContainerInfo(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(`{"fsl":{"apps":{"fsl 6.0.3":{"version":"1","license":["other"],"doi":"other"}}}}`), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				wantCatalog += " (also in: lab, shadowed)"
+				if !tt.pinned {
+					wantCatalog += " (also in: lab, shadowed)"
+				}
 			}
-			got, err := readContainerInfo(c.name())
+			catalogName := ""
+			if tt.pinned {
+				catalogName = "neuro"
+			}
+			got, err := readContainerInfo(catalogName, c.name())
 			if tt.statErr {
 				if err == nil || !strings.Contains(err.Error(), "locating fsl/6.0.3:") {
 					t.Fatalf("error = %v, want stat error", err)

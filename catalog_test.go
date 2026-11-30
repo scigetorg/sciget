@@ -20,6 +20,9 @@ func TestLoadCatalog(t *testing.T) {
 		apptainerArgs  []string
 		entries        []string // "label:exec" per entry, checked when set
 		published      download
+		arch           string // the host architecture, when set
+		archFromNames  bool
+		armWords       []string // arch_arm64, when set
 		wantErr        string
 	}{
 		{name: "missing file", wantErr: "no catalog at "},
@@ -77,29 +80,16 @@ func TestLoadCatalog(t *testing.T) {
 			wantErr: "has a control character"},
 		{name: "escape in exec", json: `{"fsl": {"apps": {"GUI-fsl 1": {"version": "1", "exec": "x\u001b[2J"}}}}`,
 			wantErr: "has a control character"},
-		{name: "escape in architecture", json: `{"fsl": {"apps": {"fsl 1": {"version": "1", "architecture": "aarch64\u001b[2J"}}}}`,
-			wantErr: "has a control character"},
-		{name: "conflicting architectures", json: `{"fsl": {"apps": {
-				"fsl 1": {"version": "1", "architecture": "x86_64"},
-				"GUI-fsl 1": {"version": "1", "architecture": "aarch64"}}}}`,
-			wantErr: `catalog lists fsl/1 with conflicting architectures: "aarch64", "x86_64"`},
-		{name: "three conflicting architectures sorted deterministically", json: `{"fsl": {"apps": {
-				"a-fsl 1": {"version": "1", "architecture": "x86_64"},
-				"b-fsl 1": {"version": "1", "architecture": "aarch64"},
-				"c-fsl 1": {"version": "1", "architecture": "riscv64"}}}}`,
-			wantErr: `catalog lists fsl/1 with conflicting architectures: "aarch64", "riscv64", "x86_64"`},
-		{name: "explicit architecture wins over omitted sibling on arm64-named tool", json: `{"demo_arm64": {"apps": {
-				"demo_arm64 1.0": {"version": "1", "architecture": "any"},
-				"GUI-demo_arm64 1.0": {"version": "1", "exec": "demo"}}}}`,
-			want: []string{"demo_arm64/1.0 demo_arm64_1.0_1 [] graphical"}},
 		{name: "slash in a tool", json: `{"a/b": {"apps": {"a/b 1": {"version": "1"}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "dots in a version", json: `{"fsl": {"apps": {"fsl ..": {"version": "1"}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "dot as a version", json: `{"fsl": {"apps": {"fsl .": {"version": "1"}}}}`,
 			wantErr: `or that is "."`},
+		{name: "colon in a version", json: `{"fsl": {"apps": {"fsl 1.0:bin": {"version": "1"}}}}`,
+			wantErr: `with "/", ":" or ".."`},
 		{name: "path as a build date", json: `{"fsl": {"apps": {"fsl 1": {"version": "../.."}}}}`,
-			wantErr: `with "/" or ".."`},
+			wantErr: `with "/", ":" or ".."`},
 		{name: "empty apptainer args element", json: `{"fsl":{"apps":{"fsl 1":{"version":"1","apptainer_args":[""]}}}}`,
 			wantErr: `apptainer_args element ""`},
 		{name: "apptainer args: a word after an option without a value", json: `{"fsl":{"apps":{"fsl 1":{"version":"1","apptainer_args":["--nv","/other.sif"]}}}}`,
@@ -137,6 +127,98 @@ func TestLoadCatalog(t *testing.T) {
 			json: `{"amico": {"apps": {"amico 2.1.0 arm64":
 				{"version": "20260512", "image": "amico_2.1.0_arm64", "show_in_applist": false}}}}`,
 			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 [] hidden"}},
+		{name: "architecture of another machine hidden", arch: "amd64",
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "aarch64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 [] hidden"}},
+		{name: "architecture of this machine shown", arch: "arm64",
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "AArch64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_20260512 []"}},
+		{name: "x86_64 names amd64", arch: "amd64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "x86_64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "Go's name arm64", arch: "arm64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "arm64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "an entry for another machine adds no launcher", arch: "amd64",
+			json: `{"fsl": {"apps": {
+				"fsleyesGUI-fsl 6.0.3": {"version": "1", "exec": "fsleyes"},
+				"armGUI-fsl 6.0.3": {"version": "1", "exec": "arm", "architecture": "aarch64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"fsleyesGUI:fsleyes"}},
+		{name: "arch word in the tool hides it on another machine", arch: "amd64", archFromNames: true,
+			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1", "image": "ants_arm64_2.6.5"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 [] hidden"}},
+		{name: "arch word in the tool shown on that machine", arch: "arm64", archFromNames: true,
+			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1", "image": "ants_arm64_2.6.5"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 []"}},
+		{name: "arch word in the key", arch: "amd64", archFromNames: true,
+			json: `{"fsl": {"apps": {"fsl 6.0.3-AArch64": {"version": "1"}}}}`,
+			want: []string{"fsl/6.0.3-AArch64 fsl_6.0.3-AArch64_1 [] hidden"}},
+		{name: "x64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo.x64": {"apps": {"demo.x64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo.x64/1.0 demo.x64_1.0_1 [] hidden"}},
+		{name: "x64 word shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo.x64": {"apps": {"demo.x64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo.x64/1.0 demo.x64_1.0_1 []"}},
+		{name: "x86_64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo_x86_64": {"apps": {"demo_x86_64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_x86_64/1.0 demo_x86_64_1.0_1 [] hidden"}},
+		{name: "amd64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo-amd64": {"apps": {"demo-amd64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-amd64/1.0 demo-amd64_1.0_1 [] hidden"}},
+		{name: "amd64 word shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo-amd64": {"apps": {"demo-amd64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-amd64/1.0 demo-amd64_1.0_1 []"}},
+		{name: "arch letters inside a word are no arch word", arch: "amd64", archFromNames: true,
+			json: `{"swarm64": {"apps": {"swarm64 1.0": {"version": "1"}}}, "demo_arm64v8": {"apps": {"demo_arm64v8 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_arm64v8/1.0 demo_arm64v8_1.0_1 []", "swarm64/1.0 swarm64_1.0_1 []"}},
+		{name: "amd64 letters inside a word are no arch word", arch: "arm64", archFromNames: true,
+			json: `{"xamd64": {"apps": {"xamd64 1.0": {"version": "1"}}}}`,
+			want: []string{"xamd64/1.0 xamd64_1.0_1 []"}},
+		{name: "arch word in the image only", arch: "amd64", archFromNames: true,
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "image": "fsl_6.0.3_arm64"}}}}`,
+			want: []string{"fsl/6.0.3_arm64 fsl_6.0.3_arm64_1 [] hidden"}},
+		{name: "arch word set off by other punctuation", arch: "amd64", archFromNames: true,
+			json: `{"demo@arm64": {"apps": {"demo@arm64 (aarch64)": {"version": "1", "image": "demo@arm64_1.0"}}}}`,
+			want: []string{"demo@arm64/1.0 demo@arm64_1.0_1 [] hidden"}},
+		{name: "arch word in the tool only", arch: "amd64", archFromNames: true,
+			json: `{"ants_arm64": {"apps": {"ants 2.6.5": {"version": "1"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 [] hidden"}},
+		{name: "arch word as the key's last word, without the field", arch: "amd64", archFromNames: true,
+			json: `{"amico": {"apps": {"amico 2.1.0 arm64": {"version": "1", "image": "amico_2.1.0_arm64"}}}}`,
+			want: []string{"amico/2.1.0_arm64 amico_2.1.0_arm64_1 [] hidden"}},
+		{name: "architecture field wins over the name", arch: "amd64", archFromNames: true,
+			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1", "architecture": "x86_64"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 []"}},
+		{name: "arch words ignored when arch_from_names is off", arch: "amd64",
+			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1"}}}}`,
+			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 []"}},
+		{name: "architecture any shown", arch: "arm64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "noarch"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "x86-64 names amd64", arch: "amd64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "X86-64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 []"}},
+		{name: "x86-64 word hidden on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo-x86-64": {"apps": {"demo-x86-64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo-x86-64/1.0 demo-x86-64_1.0_1 [] hidden"}},
+		{name: "words for both machines shown on amd64", arch: "amd64", archFromNames: true,
+			json: `{"demo_arm64_x86_64": {"apps": {"demo_arm64_x86_64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_arm64_x86_64/1.0 demo_arm64_x86_64_1.0_1 []"}},
+		{name: "words for both machines shown on arm64", arch: "arm64", archFromNames: true,
+			json: `{"demo_x86_64_arm64": {"apps": {"demo_x86_64_arm64 1.0": {"version": "1"}}}}`,
+			want: []string{"demo_x86_64_arm64/1.0 demo_x86_64_arm64_1.0_1 []"}},
+		{name: "a word for any machine in a name is no arch word", arch: "amd64", archFromNames: true,
+			json: `{"all_arm64": {"apps": {"all_arm64 1.0": {"version": "1"}}}}`,
+			want: []string{"all_arm64/1.0 all_arm64_1.0_1 [] hidden"}},
+		{name: "an arch word cannot span two names", arch: "amd64", archFromNames: true, armWords: []string{"demo demo"},
+			json: `{"demo": {"apps": {"demo 1.0": {"version": "1"}}}}`,
+			want: []string{"demo/1.0 demo_1.0_1 []"}},
+		{name: "an arch word found after letters that join it", arch: "amd64", archFromNames: true,
+			json: `{"swarm64": {"apps": {"swarm64 1.0": {"version": "1", "image": "swarm64_1.0_arm64"}}}}`,
+			want: []string{"swarm64/1.0_arm64 swarm64_1.0_arm64_1 [] hidden"}},
+		{name: "unknown architecture hidden, even on that machine", arch: "riscv64",
+			json: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "1", "architecture": "riscv64"}}}}`,
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] hidden"}},
 		{name: "visible if any entry is",
 			json: `{"fsl": {"apps": {
 				"fsl 6.0.3": {"version": "1", "show_in_applist": false},
@@ -163,6 +245,11 @@ func TestLoadCatalog(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.arch != "" {
+				old := hostArch
+				hostArch = tt.arch
+				t.Cleanup(func() { hostArch = old })
+			}
 			path := filepath.Join(t.TempDir(), "apps.json")
 			if tt.json != "" {
 				if err := os.WriteFile(path, []byte(tt.json), 0o644); err != nil {
@@ -174,7 +261,15 @@ func TestLoadCatalog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			containers, err := loadCatalog(path)
+			rule, err := readArchRule(config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule.fromNames = tt.archFromNames
+			if tt.armWords != nil {
+				rule.other = tt.armWords
+			}
+			containers, err := loadCatalog(path, false, rule)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
@@ -233,20 +328,41 @@ func TestLoadCatalog(t *testing.T) {
 
 func TestReadContainers(t *testing.T) {
 	use := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}}
+	two := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}, {Name: "extra", URL: exampleURL("extra"), Use: true}}
+	off := []catalog{{Name: "neuro", URL: exampleURL("neuro"), Use: true}, {Name: "extra", URL: exampleURL("extra")}}
+	const fsl = `{"fsl": {"apps": {"fsl 1": {"version": "1"}}}}`
 	for _, tt := range []struct {
-		name     string
-		catalogs []catalog
-		apps     string // the catalog's apps.json; not downloaded when empty
-		wantIs   error
-		wantName string // the catalogError's name
-		missing  bool   // a notDownloadedError
-		want     int
+		name         string
+		catalogs     []catalog
+		apps         map[string]string // apps.json by catalog; a catalog without one is not downloaded
+		catalogName  string            // the --catalog given
+		wantIs       error
+		wantName     string // the catalogError's name
+		missing      bool   // a notDownloadedError
+		wantErr      string
+		want         int
+		wantShadowed int
 	}{
 		{name: "no catalogs", wantIs: errNoCatalogs},
 		{name: "none in use", catalogs: []catalog{{Name: "neuro", URL: exampleURL("neuro")}}, wantIs: errNoneInUse},
 		{name: "not downloaded", catalogs: use, wantName: "neuro", missing: true},
-		{name: "broken", catalogs: use, apps: "{", wantName: "neuro"},
-		{name: "read", catalogs: use, apps: `{"fsl": {"apps": {"fsl 1": {"version": "1"}}}}`, want: 1},
+		{name: "broken", catalogs: use, apps: map[string]string{"neuro": "{"}, wantName: "neuro"},
+		{name: "read", catalogs: use, apps: map[string]string{"neuro": fsl}, want: 1},
+		{name: "a name another catalog has is shadowed", catalogs: two, apps: map[string]string{"neuro": fsl, "extra": fsl},
+			want: 2, wantShadowed: 1},
+		{name: "--catalog reads that catalog alone, nothing shadowed", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": fsl}, catalogName: "extra", want: 1},
+		{name: "--catalog ignores another catalog not downloaded", catalogs: two,
+			apps: map[string]string{"neuro": fsl}, catalogName: "neuro", want: 1},
+		{name: "--catalog ignores another catalog that is broken", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": "{"}, catalogName: "neuro", want: 1},
+		{name: "--catalog of an empty catalog", catalogs: two,
+			apps: map[string]string{"neuro": fsl, "extra": "{}"}, catalogName: "extra"},
+		{name: "--catalog not added", catalogs: use, apps: map[string]string{"neuro": fsl}, catalogName: "nope",
+			wantErr: `no catalog named "nope"; run 'sciget catalog list'`},
+		{name: "--catalog with no catalogs", catalogName: "nope", wantErr: `no catalog named "nope"`},
+		{name: "--catalog not in use", catalogs: off, apps: map[string]string{"neuro": fsl, "extra": fsl}, catalogName: "extra",
+			wantErr: `catalog "extra" is not in use; run: sciget catalog use extra`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -262,18 +378,28 @@ func TestReadContainers(t *testing.T) {
 			if err := writeCatalogList(path, tt.catalogs, false); err != nil {
 				t.Fatal(err)
 			}
-			if tt.apps != "" {
-				dir := tt.catalogs[0].dir(cacheDir)
+			for _, cat := range tt.catalogs {
+				apps, ok := tt.apps[cat.Name]
+				if !ok {
+					continue
+				}
+				dir := cat.dir(cacheDir)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(tt.apps), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got, err := readContainers()
+			got, err := readContainers(tt.catalogName)
 			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
 				t.Errorf("error = %v, want %v", err, tt.wantIs)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.HasPrefix(err.Error(), tt.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+			if tt.wantIs == nil && tt.wantErr == "" && tt.wantName == "" && err != nil {
+				t.Fatal(err)
 			}
 			var catErr *catalogError
 			if errors.As(err, &catErr) != (tt.wantName != "") || tt.wantName != "" && catErr.name != tt.wantName {
@@ -285,6 +411,18 @@ func TestReadContainers(t *testing.T) {
 			}
 			if len(got) != tt.want {
 				t.Errorf("read %d containers, want %d", len(got), tt.want)
+			}
+			shadowed := 0
+			for _, c := range got {
+				if c.shadowed {
+					shadowed++
+				}
+				if tt.catalogName != "" && c.catalog != tt.catalogName {
+					t.Errorf("container %s from catalog %q, want %q", c.name(), c.catalog, tt.catalogName)
+				}
+			}
+			if shadowed != tt.wantShadowed {
+				t.Errorf("%d shadowed, want %d", shadowed, tt.wantShadowed)
 			}
 		})
 	}
@@ -318,15 +456,18 @@ func TestLookupContainer(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		query       string
+		catalogName string
 		wantCatalog string
 		wantErr     string
 	}{
 		{name: "first wins", query: "fsl/6.0.3", wantCatalog: "neuro"},
-		{name: "unknown version", query: "fsl/9", wantErr: "no container named \"fsl/9\"; run 'sciget find fsl'"},
-		{name: "unknown tool", query: "spm", wantErr: "no container named \"spm\"; run 'sciget find spm'"},
+		{name: "unknown version", query: "fsl/9", wantErr: "no container named \"fsl/9\"; to list versions, run: sciget find fsl;"},
+		{name: "unknown tool", query: "spm", wantErr: "no container named \"spm\"; to list versions, run: sciget find spm;"},
+		{name: "hint names the catalog given", query: "fsl/9", catalogName: "extra",
+			wantErr: "no container named \"fsl/9\"; to list versions, run: sciget find --catalog extra fsl;"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := lookupContainer(testContainers, tt.query)
+			got, err := lookupContainer(testContainers, tt.query, tt.catalogName)
 			if tt.wantErr != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want %q", err, tt.wantErr)
@@ -362,121 +503,4 @@ func TestPrintable(t *testing.T) {
 			}
 		})
 	}
-}
-
-func withHostArch(t *testing.T, arch string) {
-	t.Helper()
-	prev := hostArch
-	hostArch = func() string { return normalizeArch(arch) }
-	t.Cleanup(func() { hostArch = prev })
-}
-
-func TestContainerArch(t *testing.T) {
-	const raw = `{
-		"aidamri": {"apps": {"aidamri 3.0.0": {"version": "20261014", "image": "aidamri_3.0.0"}}},
-		"aidamri_arm64": {"apps": {"aidamri_arm64 3.0.0": {"version": "20261014", "image": "aidamri_arm64_3.0.0"}}},
-		"amico": {"apps": {
-			"amico 2.1.0": {"version": "20250628", "image": "amico_2.1.0"},
-			"amico 2.1.0 arm64": {"version": "20260512", "image": "amico_2.1.0_arm64", "architecture": "aarch64"}
-		}},
-		"eharmonize": {"apps": {"eharmonize 1.0.0": {"version": "20260101", "image": "eharmonize_1.0.0"}}},
-		"farm64": {"apps": {"farm64 1.0": {"version": "20260101", "image": "farm64_1.0"}}},
-		"fsl": {"apps": {
-			"fsl 6.0.7": {"version": "20260101", "architecture": "x86_64"},
-			"fsl 6.0.8": {"version": "20260101", "architecture": "amd64"},
-			"fsl 6.0.9": {"version": "20260101", "architecture": "arm64"},
-			"fsl 6.0.10": {"version": "20260101", "architecture": "noarch"},
-			"fsl 6.0.11": {"version": "20260101", "architecture": "linux/amd64"},
-			"fsl 6.0.12": {"version": "20260101", "architecture": "linux/arm64/v8"},
-			"fsl 6.0.13": {"version": "20260101", "architecture": "x86_64/amd/zen3"},
-			"fsl 6.0.14": {"version": "20260101", "architecture": "/arm64"},
-			"fsl 6.0.15": {"version": "20260101", "architecture": "linux/"},
-			"fsl 6.0.16": {"version": "20260101", "architecture": "noarch/"},
-			"fsl 6.0.17": {"version": "20260101", "architecture": "linux/amd64/"},
-			"fsl 6.0.18": {"version": "20260101", "architecture": "amd64//zen3"},
-			"fsl 6.0.19": {"version": "20260101", "architecture": "linux/ /arm64"}
-		}},
-		"demo_x64": {"apps": {"demo_x64 1.0": {"version": "20260101"}}},
-		"plus": {"apps": {"plus 1.0+arm64": {"version": "20260101"}}},
-		"script_arm64": {"apps": {
-			"script_arm64 1.0": {"version": "20260101", "architecture": "noarch"},
-			"GUI-script_arm64 1.0": {"version": "20260101", "exec": "run"}
-		}},
-		"tool-aarch64": {"apps": {"tool-aarch64 1.0": {"version": "20260101"}}},
-		"tool_x86_64": {"apps": {"tool_x86_64 1.0": {"version": "20260101"}}},
-		"tool_amd64": {"apps": {"tool_amd64 1.0": {"version": "20260101"}}}
-	}`
-	cs, err := parseCatalog([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantArch := map[string]string{
-		"aidamri/3.0.0":       "",
-		"aidamri_arm64/3.0.0": "aarch64",
-		"amico/2.1.0":         "",
-		"amico/2.1.0_arm64":   "aarch64",
-		"demo_x64/1.0":        "x86_64",
-		"eharmonize/1.0.0":    "",
-		"farm64/1.0":          "",
-		"fsl/6.0.7":           "x86_64",
-		"fsl/6.0.8":           "x86_64",
-		"fsl/6.0.9":           "aarch64",
-		"fsl/6.0.10":          "any",
-		"fsl/6.0.11":          "x86_64",
-		"fsl/6.0.12":          "aarch64",
-		"fsl/6.0.13":          "x86_64",
-		"fsl/6.0.14":          "/arm64",
-		"fsl/6.0.15":          "linux/",
-		"fsl/6.0.16":          "noarch/",
-		"fsl/6.0.17":          "linux/amd64/",
-		"fsl/6.0.18":          "amd64//zen3",
-		"fsl/6.0.19":          "linux/ /arm64",
-		"plus/1.0+arm64":      "aarch64",
-		"script_arm64/1.0":    "any",
-		"tool-aarch64/1.0":    "aarch64",
-		"tool_x86_64/1.0":     "x86_64",
-		"tool_amd64/1.0":      "x86_64",
-	}
-	if len(cs) != len(wantArch) {
-		t.Fatalf("parsed %d containers, want %d", len(cs), len(wantArch))
-	}
-	for _, c := range cs {
-		if got, ok := wantArch[c.name()]; !ok || c.arch != got {
-			t.Errorf("%s: arch = %q, want %q", c.name(), c.arch, got)
-		}
-	}
-
-	t.Run("x86_64 host", func(t *testing.T) {
-		withHostArch(t, "amd64")
-		for _, c := range cs {
-			want := c.arch == "" || c.arch == "any" || c.arch == "x86_64"
-			if got := c.compatibleWithHost(); got != want {
-				t.Errorf("%s (arch=%q): compatibleWithHost = %v, want %v", c.name(), c.arch, got, want)
-			}
-		}
-	})
-	t.Run("arm64 host", func(t *testing.T) {
-		withHostArch(t, "arm64")
-		for _, c := range cs {
-			want := c.arch == "" || c.arch == "any" || c.arch == "aarch64"
-			if got := c.compatibleWithHost(); got != want {
-				t.Errorf("%s (arch=%q): compatibleWithHost = %v, want %v", c.name(), c.arch, got, want)
-			}
-		}
-	})
-	t.Run("numerically equal versions break conflict ties deterministically", func(t *testing.T) {
-		const conflict = `{"demo": {"apps": {
-			"a-demo 1": {"version": "1", "architecture": "x86_64"},
-			"b-demo 1": {"version": "1", "architecture": "aarch64"},
-			"a-demo 01": {"version": "1", "architecture": "x86_64"},
-			"b-demo 01": {"version": "1", "architecture": "aarch64"}
-		}}}`
-		const want = `catalog lists demo/01 with conflicting architectures: "aarch64", "x86_64"`
-		for range 30 {
-			_, err := parseCatalog([]byte(conflict))
-			if err == nil || err.Error() != want {
-				t.Fatalf("parseCatalog error = %v, want %q", err, want)
-			}
-		}
-	})
 }

@@ -356,6 +356,7 @@ func TestWriteConfigList(t *testing.T) {
 		{"tmp_vars", `["TMP","TMPDIR","TEMP","TEMPDIR"]`},
 		{"tmp_target", "/tmp"},
 		{"use_catalog_args", "true"},
+		{"arch_from_names", "true"},
 		{"max_catalog_size", "67108864"},
 		{"display_start_command", "[]"},
 		{"display_start_seconds", "30"},
@@ -365,6 +366,7 @@ func TestWriteConfigList(t *testing.T) {
 		{"warn_missing_checksum", "false"},
 		{"auto_pull", "false"},
 		{"parallel_pulls", "3"},
+		{"lmod_init_roots", `["/cvmfs/software.eessi.io"]`},
 	}
 	var piped, aligned strings.Builder
 	width := len(cacheDir)

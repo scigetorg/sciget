@@ -22,10 +22,15 @@ func TestRefreshCatalog(t *testing.T) {
 	const other = `{"fsl": {"apps": {"fsl 6.0.4": {"version": "20210101"}}}}`
 	const domains = `{"schemaVersion": 1, "domains": {"bad": 5, "neuro": {"appJsonUrl": "apps.json", "downloadUrls": ["https://example.org/{file}"], "registry": "x"}, "soon": {"registry": "y"}}}`
 	const neuroJSON = `{"appJsonUrl":"apps.json","downloadUrls":["https://example.org/{file}"],"registry":"x","schemaVersion":1}`
+	const moduleJSON = `{"schemaVersion": 2, "init": "/cvmfs/software.eessi.io/versions/2025.06/init/lmod/bash", "appJsonUrl": "apps.json"}`
+	const moduleApps = `[{"name": "gromacs", "version": "2025.2", "modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]`
 	tests := []struct {
 		name        string
 		catalogJSON string // served at /catalog.json; testCatalogJSON when empty
 		domain      string // the catalog's domain
+		dir         string // the catalog's share (--dir)
+		badApps     bool   // with catalogJSON, the apps list is fetched and then refused
+		appsDir     bool   // apps.json is a folder, so replacing it fails
 		wantJSON    string // catalog.json afterwards, when set
 		existing    string // apps.json before the refresh; no file when empty
 		oldJSON     string // catalog.json before the refresh, with existing; the served one when empty
@@ -90,6 +95,17 @@ func TestRefreshCatalog(t *testing.T) {
 			wantChanged: true, want: apps, wantJSON: testCatalogJSON},
 		{name: "an empty domain", catalogJSON: domains, domain: "soon", wantChanged: true, wantEmpty: true,
 			want: "{}", wantJSON: `{"registry":"y","schemaVersion":1}`},
+		{name: "a module catalog", catalogJSON: moduleJSON, body: moduleApps, wantChanged: true, want: moduleApps, wantJSON: moduleJSON},
+		{name: "a module catalog with a container apps list", catalogJSON: moduleJSON, existing: moduleApps, body: apps, badApps: true,
+			want: moduleApps, wantErr: "downloaded catalog is invalid: json: cannot unmarshal object"},
+		{name: "a module catalog with no entries", catalogJSON: moduleJSON, existing: moduleApps, body: "[]", badApps: true,
+			want: moduleApps, wantErr: "downloaded catalog is invalid: the apps list of a module catalog must be a JSON array of entries"},
+		{name: "a module catalog with a share", catalogJSON: moduleJSON, dir: "/srv/share", existing: moduleApps, body: moduleApps,
+			want: moduleApps, wantErr: "is a module catalog, which has no share; add it again without --dir"},
+		{name: "catalog.json is written before apps.json", catalogJSON: moduleJSON, body: moduleApps, appsDir: true,
+			wantJSON: moduleJSON, wantErr: "writing catalog: "},
+		{name: "a catalog that becomes a module catalog", catalogJSON: moduleJSON, existing: apps, oldJSON: testCatalogJSON,
+			body: moduleApps, wantChanged: true, want: moduleApps, wantJSON: moduleJSON},
 		{name: "an empty catalog with a bad mirror", catalogJSON: `{"schemaVersion": 1, "downloadUrls": ["https://a.example/"]}`,
 			existing: apps, want: apps, wantErr: "must contain {file} exactly once"},
 	}
@@ -160,8 +176,13 @@ func TestRefreshCatalog(t *testing.T) {
 				}
 			}
 
+			if tt.appsDir {
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			catalogURL := srv.URL + "/catalog.json"
-			cat := catalog{Name: "neuro", URL: catalogURL, Domain: tt.domain}
+			cat := catalog{Name: "neuro", URL: catalogURL, Domain: tt.domain, Dir: tt.dir}
 			changed, empty, err := refreshCatalog(onceReader(srv.Client(), maxSize), cat, dir)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
@@ -172,6 +193,13 @@ func TestRefreshCatalog(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			if tt.appsDir {
+				// apps.json could not be replaced, but catalog.json was first.
+				if data, err := os.ReadFile(jsonPath); err != nil || string(data) != tt.wantJSON {
+					t.Errorf("catalog.json = %q, %v, want %q", data, err, tt.wantJSON)
+				}
+				return
 			}
 			if changed != tt.wantChanged || empty != tt.wantEmpty {
 				t.Errorf("changed, empty = %v, %v, want %v, %v", changed, empty, tt.wantChanged, tt.wantEmpty)
@@ -227,6 +255,7 @@ func TestRefreshCatalog(t *testing.T) {
 			}
 			wantRequests := 1
 			switch {
+			case tt.badApps:
 			case tt.closed, tt.wantEmpty, tt.catalogJSON != "" && tt.wantErr != "": // apps.json is never asked for
 				wantRequests = 0
 			case tt.wantChanged:

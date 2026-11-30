@@ -1,5 +1,6 @@
-// Sciget installs containerised scientific software as desktop launchers and
-// runs the containers through Apptainer.
+// Sciget installs and runs scientific software from catalogs: containers,
+// run through Apptainer, and host modules from module stacks such as EESSI,
+// loaded through Lmod.
 package main
 
 import (
@@ -33,31 +34,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return exitCode(root.Execute(), stderr)
 }
 
-// exitStatusError carries a child process's non-zero exit status through cobra
-// without printing an extra "sciget: exit status N" line.
-type exitStatusError struct {
-	code int
-	err  error
-}
-
-func (e exitStatusError) Error() string {
-	if e.err != nil {
-		return e.err.Error()
-	}
-	return fmt.Sprintf("exit status %d", e.code)
-}
-
-func (e exitStatusError) Unwrap() error { return e.err }
-
 // exitCode prints err to stderr and returns 0 on success, 2 for a usage
-// error, the child's status for exitStatusError, and 1 for any other failure.
+// error, a session shell's own status for an exitStatus (printing nothing),
+// and 1 for any other failure.
 func exitCode(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	var exitErr exitStatusError
-	if errors.As(err, &exitErr) {
-		return exitErr.code
+	// A session's shell has spoken for itself.
+	var status exitStatus
+	if errors.As(err, &status) {
+		return int(status)
 	}
 
 	// A joined error has one failure per line; each gets the prefix. An
@@ -81,7 +68,7 @@ func exitCode(err error, stderr io.Writer) int {
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "sciget",
-		Short: "Install and run containerised scientific software",
+		Short: "Install and run scientific software: containers, or host modules",
 
 		Version: version,
 
@@ -110,13 +97,12 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newInfoCommand())
 	root.AddCommand(newPullCommand())
 	root.AddCommand(newInstallCommand())
+	root.AddCommand(newDoctorCommand())
+	root.AddCommand(newApptainerVerbCommand("exec"))
 	root.AddCommand(newShellCommand())
 	root.AddCommand(newAddCommand())
 	root.AddCommand(newSessionCommand())
-	root.AddCommand(newSessionEvalCommand())
-	root.AddCommand(newDoctorCommand())
 	root.AddCommand(newApptainerCommand())
-	root.AddCommand(newEESSICommand())
 	root.AddCommand(newUICommand())
 	return root
 }
@@ -185,6 +171,12 @@ func exactArgs(n int) cobra.PositionalArgs {
 		return nil
 	}
 }
+
+// exitStatus is the status of a shell sciget ran, passed on without a
+// message.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 // usageError marks an invocation mistake, which exits with status 2.
 type usageError struct{ msg string }

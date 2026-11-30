@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,64 +18,14 @@ import (
 // quitting only once they have stopped. Installs run in the TUI's own
 // process, so quitting stops them.
 
-// button is one of the details panel's buttons. Normally they launch or
-// inspect the selected container; while a question is asked, or the container
-// is downloading, they answer it or cancel.
+// button is one of the details panel's buttons. Normally they launch the
+// selected container; while a question is asked, or the container is
+// downloading, they answer it or cancel.
 type button struct {
-	kind           string // "terminal", "gui", "stage", "container", "install", "about", "always", "yes", "no" or "cancel"
-	entry          int    // index into c.entries when kind == "gui"
+	kind           string // "terminal", "container", "gui", "stage", "clear", "install", "always", "yes", "no" or "cancel"
 	label, caption string
 	col            color.Color
-}
-
-func (m model) isStaged(name string) bool {
-	for _, s := range m.staged {
-		if s == name {
-			return true
-		}
-	}
-	return false
-}
-
-// sessionToolsFor returns the ordered list of tools to load when opening a
-// host terminal from c: c first, followed by any other staged tools (skipping
-// any other version of c.tool so c takes precedence).
-func (m model) sessionToolsFor(c container) []string {
-	tools := []string{c.name()}
-	for _, s := range m.staged {
-		if s == c.name() {
-			continue
-		}
-		tool, _, _ := strings.Cut(s, "/")
-		if tool == c.tool {
-			continue
-		}
-		tools = append(tools, s)
-	}
-	return tools
-}
-
-// toggleStage adds or removes c from the TUI's staged session list. Staging a
-// different version of an already-staged tool replaces the older version.
-func (m *model) toggleStage(c container) {
-	name := c.name()
-	for i, s := range m.staged {
-		if s == name {
-			m.staged = append(m.staged[:i], m.staged[i+1:]...)
-			m.notice = &callout{detail: "Removed " + name + " from session"}
-			return
-		}
-	}
-	for i, s := range m.staged {
-		tool, _, _ := strings.Cut(s, "/")
-		if tool == c.tool {
-			m.staged[i] = name
-			m.notice = &callout{detail: "Session switched " + s + " to " + name}
-			return
-		}
-	}
-	m.staged = append(m.staged, name)
-	m.notice = &callout{detail: fmt.Sprintf("Added %s to session (%d staged)", name, len(m.staged))}
+	entry          int // a gui button's entry
 }
 
 // buttons returns the selected container's buttons.
@@ -93,47 +44,44 @@ func (m model) buttons() []button {
 	if m.pullOf(c.name()) != nil {
 		return []button{{kind: "cancel", label: "×  Cancel install", caption: "stop, and delete any partial download", col: m.th.err.GetForeground()}}
 	}
+	if len(c.modules) > 0 {
+		// A host module: nothing to install, and no graphical entries yet.
+		return []button{{kind: "terminal", label: "›_ Open a terminal", caption: "a shell with its modules loaded · type exit to return", col: m.th.term}}
+	}
 	missing := strings.HasPrefix(m.location, notHere)
 	older := strings.Contains(m.location, "older build")
 	noModule := strings.HasPrefix(m.module, "none") || strings.Contains(m.module, "older build")
-
-	sessionTools := m.sessionToolsFor(c)
-	termLabel := "›_ Open a terminal"
-	termCaption := "host shell with " + c.tool + " · exit returns"
-	if extra := len(sessionTools) - 1; extra > 0 {
-		termLabel = fmt.Sprintf("›_ Open a terminal (+%d)", extra)
-		termCaption = "session: " + strings.Join(sessionTools, ", ")
+	others := m.stagedWithout(c)
+	terminal := button{kind: "terminal", label: "›_ Open a terminal", caption: "your shell with its commands · type exit to return", col: m.th.term}
+	if len(others) > 0 {
+		terminal.label += fmt.Sprintf(" (+%d)", len(others))
+		terminal.caption = "your shell with its commands and " + strings.Join(others, ", ")
 	}
-	termCol := m.th.term
+	bs := []button{terminal,
+		{kind: "container", label: "▣  Open container shell", caption: "a shell inside the container · type exit to return", col: m.th.term}}
+	for i, e := range c.entries {
+		bs = append(bs, button{kind: "gui", label: "►  Open " + strings.TrimSuffix(printable(e.label), "GUI"),
+			caption: "opens a window on the desktop", col: m.th.gui, entry: i})
+	}
 	if missing {
-		termCol = m.th.muted.GetForeground()
-	}
-	bs := []button{{kind: "terminal", label: termLabel, caption: termCaption, col: termCol}}
-	for idx, e := range c.entries {
-		col := m.th.gui
-		if missing {
-			col = m.th.muted.GetForeground()
-		}
-		bs = append(bs, button{kind: "gui", entry: idx, label: "►  Open " + strings.TrimSuffix(printable(e.label), "GUI"),
-			caption: "opens a window on the desktop", col: col})
-	}
-	if strings.HasPrefix(m.location, onHere) || m.isStaged(c.name()) {
-		if m.isStaged(c.name()) {
-			bs = append(bs, button{kind: "stage", label: "−  Remove from session",
-				caption: "remove from staged session", col: m.th.muted.GetForeground()})
-		} else {
-			bs = append(bs, button{kind: "stage", label: "+  Add to session",
-				caption: "combine with other tools in one shell", col: m.th.term})
+		for i := range bs {
+			bs[i].col = m.th.muted.GetForeground()
 		}
 	}
-	bs = append(bs, button{kind: "container", label: "▣  Open container shell",
-		caption: "inside container · exit returns", col: termCol})
+	switch {
+	case slices.Contains(m.staged, c.name()):
+		bs = append(bs, button{kind: "stage", label: "−  Remove from session", caption: "leave it out of the next terminal", col: m.th.muted.GetForeground()})
+	case strings.HasPrefix(m.location, onHere):
+		bs = append(bs, button{kind: "stage", label: "+  Add to session", caption: "open the next terminal with it too", col: m.th.accent.GetForeground()})
+	}
+	if len(m.staged) > 0 {
+		bs = append(bs, button{kind: "clear", label: fmt.Sprintf("×  Clear session (%d)", len(m.staged)),
+			caption: strings.Join(m.staged, ", "), col: m.th.muted.GetForeground()})
+	}
 	// Without mirrors, Install can only make a module for what is here.
 	if len(c.mirrors) > 0 && (missing || older) || noModule && strings.HasPrefix(m.location, onHere) && !older {
 		bs = append(bs, button{kind: "install", label: "▼  Install", caption: "download if needed, and make its module", col: m.th.accent.GetForeground()})
 	}
-	bs = append(bs, button{kind: "about", label: "≡  About & commands",
-		caption: "README, commands, licence & DOI", col: m.th.text.GetForeground()})
 	return bs
 }
 
@@ -145,11 +93,6 @@ func (m *model) press(i int) tea.Cmd {
 		return nil
 	}
 	switch bs[i].kind {
-	case "stage":
-		m.toggleStage(c)
-		return nil
-	case "about":
-		return m.openAbout()
 	case "install":
 		// A download is asked about first, as when opening a container.
 		if strings.HasPrefix(m.location, notHere) || strings.Contains(m.location, "older build") {
@@ -158,6 +101,17 @@ func (m *model) press(i int) tea.Cmd {
 		return m.startPull(c)
 	case "always", "yes", "no":
 		return m.answer(c, bs[i].kind)
+	case "stage":
+		if i := slices.Index(m.staged, c.name()); i >= 0 {
+			m.staged = slices.Delete(m.staged, i, i+1)
+		} else {
+			// One version of a tool: a session holds no more.
+			m.staged = append(m.stagedWithout(c), c.name())
+		}
+		return nil
+	case "clear":
+		m.staged = nil
+		return nil
 	case "cancel":
 		if p := m.pullOf(c.name()); p != nil {
 			p.cancel()
@@ -165,7 +119,19 @@ func (m *model) press(i int) tea.Cmd {
 		}
 		return nil
 	}
-	return m.launch(bs[i].kind, bs[i].entry)
+	return m.launch(i)
+}
+
+// stagedWithout returns the staged containers other than c and other
+// versions of its tool, which c replaces in a session.
+func (m model) stagedWithout(c container) []string {
+	var others []string
+	for _, name := range m.staged {
+		if tool, _, _ := strings.Cut(name, "/"); tool != c.tool {
+			others = append(others, name)
+		}
+	}
+	return others
 }
 
 // pullRun is a pull in progress.

@@ -2,663 +2,630 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
-	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestFormatSessionPrompt(t *testing.T) {
+func TestAddTools(t *testing.T) {
+	fsl := sessionTool{Catalog: "neuro", Name: "fsl/6.0.3", Commands: []string{"bet", "flirt"}}
+	fsl4 := sessionTool{Catalog: "neuro", Name: "fsl/6.0.4", Commands: []string{"bet"}}
+	ants := sessionTool{Catalog: "neuro", Name: "ants/2.5", Commands: []string{"bet", "antsRegistration"}}
+	labFsl := sessionTool{Catalog: "lab", Name: "fsl/6.0.3"}
+	tests := []struct {
+		name      string
+		loaded    []sessionTool
+		add       []sessionTool
+		wantNames []string
+		wantOut   string
+	}{
+		{name: "added", add: []sessionTool{fsl}, wantNames: []string{"fsl/6.0.3"}, wantOut: "Added fsl/6.0.3: 2 commands\n"},
+		{name: "a later tool's commands win, with a note", loaded: []sessionTool{fsl}, add: []sessionTool{ants},
+			wantNames: []string{"fsl/6.0.3", "ants/2.5"},
+			wantOut:   "Added ants/2.5: 2 commands\nNote: ants/2.5 now provides bet instead of fsl/6.0.3\n"},
+		{name: "a new version replaces and moves to the end", loaded: []sessionTool{fsl, ants}, add: []sessionTool{fsl4},
+			wantNames: []string{"ants/2.5", "fsl/6.0.4"},
+			wantOut:   "Replaced fsl/6.0.3 with fsl/6.0.4\nNote: fsl/6.0.4 now provides bet instead of ants/2.5\n"},
+		{name: "another catalog's copy replaces", loaded: []sessionTool{fsl}, add: []sessionTool{labFsl},
+			wantNames: []string{"fsl/6.0.3"}, wantOut: "Replaced fsl/6.0.3 from catalog neuro with the copy from lab\n"},
+		{name: "an exact re-add changes nothing", loaded: []sessionTool{fsl, ants}, add: []sessionTool{fsl},
+			wantNames: []string{"fsl/6.0.3", "ants/2.5"}, wantOut: "fsl/6.0.3 is already loaded\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := sessionState{Tools: slices.Clone(tt.loaded)}
+			var out bytes.Buffer
+			addTools(&st, tt.add, &out)
+			var names []string
+			for _, tool := range st.Tools {
+				names = append(names, tool.Name)
+			}
+			if !slices.Equal(names, tt.wantNames) || out.String() != tt.wantOut {
+				t.Errorf("tools %q, output %q; want %q, %q", names, out.String(), tt.wantNames, tt.wantOut)
+			}
+		})
+	}
+}
+
+func TestRemoveTools(t *testing.T) {
+	loaded := []sessionTool{{Name: "fsl/6.0.3"}, {Name: "ants/2.5"}, {Name: "afni/24"}}
+	tests := []struct {
+		name      string
+		remove    []string
+		wantNames []string
+		wantErr   string
+	}{
+		{name: "by tool, from the middle", remove: []string{"ants"}, wantNames: []string{"fsl/6.0.3", "afni/24"}},
+		{name: "by tool/version", remove: []string{"fsl/6.0.3", "afni"}, wantNames: []string{"ants/2.5"}},
+		{name: "one not loaded fails them all", remove: []string{"fsl", "spm"},
+			wantNames: []string{"fsl/6.0.3", "ants/2.5", "afni/24"}, wantErr: "spm is not loaded in this session"},
+		{name: "another version is not loaded", remove: []string{"fsl/6.0.4"},
+			wantNames: []string{"fsl/6.0.3", "ants/2.5", "afni/24"}, wantErr: "fsl/6.0.4 is not loaded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := sessionState{Tools: slices.Clone(loaded)}
+			err := removeTools(&st, tt.remove, &bytes.Buffer{})
+			var names []string
+			for _, tool := range st.Tools {
+				names = append(names, tool.Name)
+			}
+			if !slices.Equal(names, tt.wantNames) {
+				t.Errorf("tools %q, want %q", names, tt.wantNames)
+			}
+			if (err == nil) != (tt.wantErr == "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestVariableRecords(t *testing.T) {
+	tests := []struct {
+		name        string
+		env         map[string]string // set in this process; "-" unsets
+		vars        map[string]sessionVar
+		values      map[string]string
+		wantRecords []string
+		wantVars    map[string]sessionVar
+		wantOut     string
+	}{
+		{name: "a new variable keeps its earlier value", env: map[string]string{"FSLDIR": "/host"},
+			values:      map[string]string{"FSLDIR": "/opt/fsl"},
+			wantRecords: []string{"FSLDIR=/opt/fsl"},
+			wantVars:    map[string]sessionVar{"FSLDIR": {HadBase: true, Base: "/host", Applied: "/opt/fsl"}}},
+		{name: "one that was unset", env: map[string]string{"FSLDIR": "-"},
+			values:      map[string]string{"FSLDIR": "/opt/fsl"},
+			wantRecords: []string{"FSLDIR=/opt/fsl"},
+			wantVars:    map[string]sessionVar{"FSLDIR": {Applied: "/opt/fsl"}}},
+		{name: "an unchanged value gets no record", env: map[string]string{"FSLDIR": "/opt/fsl"},
+			vars:     map[string]sessionVar{"FSLDIR": {Applied: "/opt/fsl"}},
+			values:   map[string]string{"FSLDIR": "/opt/fsl"},
+			wantVars: map[string]sessionVar{"FSLDIR": {Applied: "/opt/fsl"}}},
+		{name: "a changed value", env: map[string]string{"FSLDIR": "/opt/fsl"},
+			vars:        map[string]sessionVar{"FSLDIR": {HadBase: true, Base: "/host", Applied: "/opt/fsl"}},
+			values:      map[string]string{"FSLDIR": "/opt/fsl2"},
+			wantRecords: []string{"FSLDIR=/opt/fsl2"},
+			wantVars:    map[string]sessionVar{"FSLDIR": {HadBase: true, Base: "/host", Applied: "/opt/fsl2"}}},
+		{name: "restored when no tool sets it", env: map[string]string{"FSLDIR": "/opt/fsl"},
+			vars:        map[string]sessionVar{"FSLDIR": {HadBase: true, Base: "/host", Applied: "/opt/fsl"}},
+			wantRecords: []string{"FSLDIR=/host"}, wantVars: map[string]sessionVar{}},
+		{name: "unset again when it was unset", env: map[string]string{"FSLDIR": "/opt/fsl"},
+			vars:        map[string]sessionVar{"FSLDIR": {Applied: "/opt/fsl"}},
+			wantRecords: []string{"-FSLDIR"}, wantVars: map[string]sessionVar{}},
+		{name: "a value the user changed is left", env: map[string]string{"FSLDIR": "/mine"},
+			vars:     map[string]sessionVar{"FSLDIR": {HadBase: true, Base: "/host", Applied: "/opt/fsl"}},
+			wantVars: map[string]sessionVar{}, wantOut: "Note: left FSLDIR as you set it\n"},
+		{name: "an earlier value with a line break is not managed", env: map[string]string{"FSLDIR": "a\nb"},
+			values:   map[string]string{"FSLDIR": "/opt/fsl"},
+			wantVars: map[string]sessionVar{}, wantOut: "Note: left FSLDIR as it is: its value has a line break, which a session cannot restore\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+				if v == "-" {
+					os.Unsetenv(k)
+				}
+			}
+			st := sessionState{Vars: map[string]sessionVar{}}
+			for k, v := range tt.vars {
+				st.Vars[k] = v
+			}
+			var out bytes.Buffer
+			records := variableRecords(&st, tt.values, os.LookupEnv, &out)
+			if !slices.Equal(records, tt.wantRecords) {
+				t.Errorf("records %q, want %q", records, tt.wantRecords)
+			}
+			if len(st.Vars) != len(tt.wantVars) {
+				t.Errorf("vars %v, want %v", st.Vars, tt.wantVars)
+			}
+			for k, v := range tt.wantVars {
+				if st.Vars[k] != v {
+					t.Errorf("vars[%s] = %+v, want %+v", k, st.Vars[k], v)
+				}
+			}
+			if out.String() != tt.wantOut {
+				t.Errorf("output %q, want %q", out.String(), tt.wantOut)
+			}
+		})
+	}
+}
+
+func TestSessionPrompt(t *testing.T) {
 	tests := []struct {
 		name  string
 		tools []sessionTool
 		want  string
 	}{
-		{name: "empty", want: ""},
-		{name: "one", tools: []sessionTool{{Tool: "fsl", Version: "6.0.7.8"}}, want: "fsl/6.0.7.8"},
-		{name: "two", tools: []sessionTool{{Tool: "fsl", Version: "6.0.7"}, {Tool: "ants", Version: "2.5.1"}}, want: "fsl/6.0.7 + ants/2.5.1"},
-		{name: "three", tools: []sessionTool{
-			{Tool: "fsl", Version: "6.0.7"}, {Tool: "ants", Version: "2.5.1"}, {Tool: "mrtrix3", Version: "3.0.4"},
-		}, want: "fsl/6.0.7 +2"},
-		{name: "hostile characters sanitized", tools: []sessionTool{{Tool: "fsl$(id)", Version: "1'$(touch x)'"}}, want: "fsl__id_/1___touch_x__"},
+		{name: "no tools"},
+		{name: "one", tools: []sessionTool{{Name: "fsl/6.0.3"}}, want: "sciget fsl/6.0.3"},
+		{name: "the newest and a count", tools: []sessionTool{{Name: "fsl/6.0.3"}, {Name: "ants/2.5"}}, want: "sciget ants/2.5 +1"},
+		{name: "prompt code removed", tools: []sessionTool{{Name: "x/1$(id)`id`\\w%n"}}, want: "sciget x/1__id__id__w_n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := formatSessionPrompt(sessionState{Tools: tt.tools}); got != tt.want {
-				t.Errorf("formatSessionPrompt() = %q, want %q", got, tt.want)
+			if got := sessionPrompt(tt.tools); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestPlanSessionAddAndRemove(t *testing.T) {
-	t.Run("add two tools, replace version, out-of-order env removal, preserve modified env", func(t *testing.T) {
-		dir := t.TempDir()
-		fslDir := filepath.Join(dir, "fsl-6.0.3")
-		antsDir := filepath.Join(dir, "ants-2.5.1")
-		for _, d := range []string{fslDir, antsDir} {
-			if err := os.MkdirAll(d, 0o755); err != nil {
+func TestRebuildSession(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FSLDIR", "/host")
+	st := sessionState{Vars: map[string]sessionVar{}, Tools: []sessionTool{
+		{Catalog: "neuro", Name: "fsl/6.0.3", Commands: []string{"bet", "flirt"}, Settings: []string{"FSLDIR=/opt/fsl"}},
+		{Catalog: "neuro", Name: "ants/2.5", Commands: []string{"bet"}},
+	}}
+	if err := rebuildSession(dir, &st, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	bet, err := os.ReadFile(filepath.Join(dir, "current", "bet"))
+	if err != nil || !strings.Contains(string(bet), "--catalog neuro -- ants/2.5 bet") {
+		t.Errorf("bet wrapper %q, %v; want ants's", bet, err)
+	}
+	st.Tools = st.Tools[1:]        // remove fsl
+	t.Setenv("FSLDIR", "/opt/fsl") // as the shell applied it
+	if err := rebuildSession(dir, &st, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"bin-2", "current", "env", "session.json"}; !slices.Equal(names, want) {
+		t.Errorf("folder holds %q, want %q", names, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "current", "flirt")); err == nil {
+		t.Error("flirt is still in the session")
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "env"))
+	want := "1 FSLDIR=/opt/fsl\n1 SCIGET_PROMPT=sciget ants/2.5 +1\n" +
+		"2 FSLDIR=/host\n2 SCIGET_PROMPT=sciget ants/2.5\n"
+	if string(env) != want {
+		t.Errorf("env log %q, want %q", env, want)
+	}
+}
+
+func TestRebuildSessionFailure(t *testing.T) {
+	dir := t.TempDir()
+	st := sessionState{Vars: map[string]sessionVar{}, Tools: []sessionTool{{Catalog: "neuro", Name: "fsl/6.0.3", Commands: []string{"bet"}}}}
+	if err := rebuildSession(dir, &st, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	// An env log that cannot be appended to fails the next edit before
+	// anything is published.
+	env := filepath.Join(dir, "env")
+	if err := os.Rename(env, env+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(env, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next := st
+	next.Tools = nil
+	if err := rebuildSession(dir, &next, "/sciget", &bytes.Buffer{}); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "current", "bet")); err != nil {
+		t.Errorf("the published commands changed: %v", err)
+	}
+	if saved, err := readSession(dir); err != nil || len(saved.Tools) != 1 {
+		t.Errorf("session.json = %+v, %v; want fsl still", saved, err)
+	}
+	// Once it can be written again, the same edit goes through.
+	os.Remove(env)
+	if err := os.Rename(env+".saved", env); err != nil {
+		t.Fatal(err)
+	}
+	next, _ = readSession(dir)
+	next.Tools = nil
+	if err := rebuildSession(dir, &next, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "current", "bet")); err == nil {
+		t.Error("bet is still published")
+	}
+}
+
+func TestReadEnvLog(t *testing.T) {
+	dir := t.TempDir()
+	log := "1 A=one\n1 B=gone\n2 A=two\n2 -B\n"
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCIGET_APPLIED", "1")
+	t.Setenv("A", "one")
+	t.Setenv("B", "gone")
+	t.Setenv("C", "here")
+	got, err := readEnvLog(dir)
+	if err != nil || got.last != 2 {
+		t.Fatalf("last %d, %v; want 2", got.last, err)
+	}
+	for _, tt := range []struct {
+		name, want string
+		set        bool
+	}{{"A", "two", true}, {"B", "", false}, {"C", "here", true}} {
+		if value, set := got.live(tt.name); value != tt.want || set != tt.set {
+			t.Errorf("live(%s) = %q, %v; want %q, %v", tt.name, value, set, tt.want, tt.set)
+		}
+	}
+}
+
+func TestSweepSessions(t *testing.T) {
+	parent := t.TempDir()
+	old := time.Now().Add(-time.Hour)
+	make := func(name string, lock bool) string {
+		dir := filepath.Join(parent, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if lock {
+			if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(fslDir, "bet"), nil, 0o755); err != nil {
+		if err := os.Chtimes(dir, old, old); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(antsDir, "bet"), nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		env := newEnvSnapshot([]string{"PATH=/usr/bin:/bin", "SHARED=host0", "FSLDIR=/host/fsl"})
-		var stderr bytes.Buffer
-
-		t1 := preparedTool{
-			c:          container{tool: "fsl", version: "6.0.3"},
-			mode:       sessionModeWrappers,
-			wrapperDir: fslDir,
-			commands:   []string{"bet", "fslmaths"},
-			env:        []envSetting{{name: "FSLDIR", value: "/opt/fsl-603"}, {name: "SHARED", value: "from-fsl"}},
-		}
-		t2 := preparedTool{
-			c:          container{tool: "ants", version: "2.5.1"},
-			mode:       sessionModeWrappers,
-			wrapperDir: antsDir,
-			commands:   []string{"antsRegistration", "bet"},
-			env:        []envSetting{{name: "ANTSPATH", value: "/opt/ants"}, {name: "SHARED", value: "from-ants"}},
-		}
-
-		code, st := planSessionAdd(sessionState{}, env, []preparedTool{t1, t2}, config{}, &stderr, true)
-		if len(st.Tools) != 2 {
-			t.Fatalf("tools = %d, want 2", len(st.Tools))
-		}
-		if !strings.Contains(stderr.String(), "shadows bet from fsl/6.0.3") {
-			t.Errorf("stderr = %q, want collision note for bet", stderr.String())
-		}
-		if !strings.Contains(code, "__sciget_path_prepend "+shellSingleQuote(fslDir)) ||
-			!strings.Contains(code, "__sciget_path_prepend "+shellSingleQuote(antsDir)) {
-			t.Errorf("code should use live __sciget_path_prepend:\n%s", code)
-		}
-		if strings.Contains(code, "export PATH=") {
-			t.Errorf("code should not overwrite PATH with a static snapshot:\n%s", code)
-		}
-
-		// Adding same version again is a no-op.
-		stderr.Reset()
-		noopCode, st2 := planSessionAdd(st, env, []preparedTool{t1}, config{}, &stderr, true)
-		if noopCode != "" || len(st2.Tools) != 2 || !strings.Contains(stderr.String(), "already loaded") {
-			t.Errorf("duplicate add: code=%q, tools=%d, stderr=%q", noopCode, len(st2.Tools), stderr.String())
-		}
-
-		// Out-of-order removal: remove fsl (A) first while ants (B) still sets SHARED="from-ants".
-		// SHARED must stay "from-ants" (not reverted to host0 yet).
-		stderr.Reset()
-		remA, stA, err := planSessionRemove(st, env, []string{"fsl"}, &stderr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(remA, "SHARED=") || strings.Contains(remA, "unset SHARED") {
-			t.Errorf("removing A disturbed B's SHARED value:\n%s", remA)
-		}
-		if !strings.Contains(remA, "export FSLDIR='/host/fsl'") {
-			t.Errorf("removing A did not restore FSLDIR baseline:\n%s", remA)
-		}
-
-		// Now remove ants (B): SHARED must restore host baseline "host0", NOT A's "from-fsl"!
-		stderr.Reset()
-		remB, stB, err := planSessionRemove(stA, env, []string{"ants/2.5.1"}, &stderr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(stB.Tools) != 0 || !strings.Contains(remB, "export SHARED='host0'") || !strings.Contains(remB, "unset ANTSPATH") {
-			t.Errorf("removing B did not restore host baseline:\n%s", remB)
-		}
-
-		// Manual user edit protection: if user modified a managed variable, leave it untouched.
-		env2 := newEnvSnapshot([]string{"PATH=/usr/bin", "ANTSPATH=/user/custom"})
-		stCustom := sessionState{
-			Tools:   []sessionTool{{Name: "ants/2.5.1", Tool: "ants", Version: "2.5.1", Mode: sessionModeWrappers, WrapperDir: antsDir, Env: []sessionEnvEntry{{Name: "ANTSPATH", Value: "/opt/ants"}}}},
-			HostEnv: map[string]envBaseline{"ANTSPATH": {Set: false}},
-		}
-		stderr.Reset()
-		remCustom, _, err := planSessionRemove(stCustom, env2, []string{"ants"}, &stderr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(remCustom, "unset ANTSPATH") || !strings.Contains(stderr.String(), "leaving ANTSPATH unchanged") {
-			t.Errorf("manual edit was overwritten: code=%s stderr=%q", remCustom, stderr.String())
-		}
-	})
-
-	t.Run("SCIGET_SESSION stays small even with 1000+ wrapped commands", func(t *testing.T) {
-		many := make([]string, 1200)
-		for i := range many {
-			many[i] = fmt.Sprintf("fsl_long_command_name_%04d", i)
-		}
-		env := newEnvSnapshot([]string{"PATH=/usr/bin"})
-		_, st := planSessionAdd(sessionState{}, env, []preparedTool{{
-			c: container{tool: "fsl", version: "6.0.7"}, mode: sessionModeWrappers,
-			wrapperDir: "/cache/wrappers/fsl", commands: many,
-		}}, config{}, &bytes.Buffer{}, false)
-		raw := marshalSessionState(st)
-		if len(raw) > 512 {
-			t.Errorf("SCIGET_SESSION too large (%d bytes) — commands leaked into env var", len(raw))
-		}
-	})
-
-	t.Run("module failure restores replaced wrapper, aborts batch, and propagates non-zero exit", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("POSIX shell")
-		}
-		env := newEnvSnapshot([]string{"PATH=/usr/bin"})
-		oldWrap := sessionState{
-			Tools: []sessionTool{{
-				Name: "fsl/6.0.3", Tool: "fsl", Version: "6.0.3", Mode: sessionModeWrappers,
-				WrapperDir: "/cache/fsl-6.0.3",
-				Env:        []sessionEnvEntry{{Name: "FSLDIR", Value: "/opt/fsl-603"}},
-			}},
-			HostEnv: map[string]envBaseline{"FSLDIR": {Set: false}},
-		}
-		// Batch: replace fsl/6.0.3 (wrapper) with fsl/6.0.7 (module that fails), then add ants/2.5.1.
-		code, _ := planSessionAdd(oldWrap, env, []preparedTool{
-			{c: container{tool: "fsl", version: "6.0.7"}, mode: sessionModeModule, moduleDir: "/m/neuro"},
-			{c: container{tool: "ants", version: "2.5.1"}, mode: sessionModeWrappers, wrapperDir: "/cache/ants"},
-		}, config{}, &bytes.Buffer{}, true)
-
-		// Run in real sh with a stub module() that fails on load.
-		script := shellFunctionScript + `
-module() {
-  case "$1" in
-  use) return 0 ;;
-  load) return 1 ;;
-  esac
-}
-PATH="/cache/fsl-6.0.3:/usr/bin"
-export PATH
-export FSLDIR="/opt/fsl-603"
-` + code + `
-rc=$?
-printf 'RC=%d\nPATH=%s\nFSLDIR=%s\nSESSION=%s\n' "$rc" "$PATH" "$FSLDIR" "$SCIGET_SESSION"
-`
-		out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
-		if err != nil {
-			t.Fatalf("sh failed: %v\n%s", err, out)
-		}
-		s := string(out)
-		if !strings.Contains(s, "RC=1") {
-			t.Errorf("expected RC=1 propagated past hash -r:\n%s", s)
-		}
-		if !strings.Contains(s, "PATH=/cache/fsl-6.0.3:/usr/bin") || !strings.Contains(s, "FSLDIR=/opt/fsl-603") {
-			t.Errorf("replaced wrapper was not restored:\n%s", s)
-		}
-		_, sessionLine, ok := strings.Cut(s, "SESSION=")
-		if !ok || strings.Contains(sessionLine, "ants/2.5.1") || strings.Contains(sessionLine, "fsl/6.0.7") || !strings.Contains(sessionLine, "fsl/6.0.3") {
-			t.Errorf("failed batch SESSION state unexpected:\n%s", s)
-		}
-	})
-
-	t.Run("mixed module then wrapper preserves both in live PATH", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("POSIX shell")
-		}
-		env := newEnvSnapshot([]string{"PATH=/usr/bin"})
-		code, _ := planSessionAdd(sessionState{}, env, []preparedTool{
-			{c: container{tool: "fsl", version: "6.0.7"}, mode: sessionModeModule, moduleDir: "/m/neuro"},
-			{c: container{tool: "ants", version: "2.5.1"}, mode: sessionModeWrappers, wrapperDir: "/cache/ants"},
-		}, config{}, &bytes.Buffer{}, false)
-
-		script := shellFunctionScript + `
-module() {
-  case "$1" in
-  use) return 0 ;;
-  load) PATH="/mod/fsl/bin:$PATH"; export PATH; return 0 ;;
-  esac
-}
-PATH="/usr/bin"
-export PATH
-` + code + `
-printf 'PATH=%s\n' "$PATH"
-`
-		out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
-		if err != nil {
-			t.Fatalf("sh failed: %v\n%s", err, out)
-		}
-		if !strings.Contains(string(out), "PATH=/cache/ants:/mod/fsl/bin:/usr/bin") {
-			t.Errorf("mixed module+wrapper lost PATH entry:\n%s", out)
-		}
-	})
-
-	t.Run("LMOD_CMD fallback propagates failure even on empty stdout", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("POSIX shell")
-		}
-		fakeLmod := filepath.Join(t.TempDir(), "lmod")
-		if err := os.WriteFile(fakeLmod, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		script := shellFunctionScript + "\n__sciget_init_lmod && module load foo\nprintf 'RC=%d\\n' \"$?\"\n"
-		cmd := exec.Command("/bin/sh", "-c", script)
-		cmd.Env = mergeEnviron(os.Environ(), []string{"LMOD_CMD=" + fakeLmod, "LMOD_PKG="})
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("sh failed: %v\n%s", err, out)
-		}
-		if !strings.Contains(string(out), "RC=7") {
-			t.Errorf("LMOD_CMD exit code masked:\n%s", out)
-		}
-	})
-}
-
-func TestSessionQuotingRealShell(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shells only")
+		return dir
 	}
-	dir := t.TempDir()
-	pwned := filepath.Join(dir, "pwned")
-	hostileVer := "1'$(touch " + pwned + ")'`touch " + pwned + "`"
-	wrapperDir := filepath.Join(dir, "w'dir")
-	if err := os.MkdirAll(wrapperDir, 0o755); err != nil {
+	ended := make("me-1", true)
+	never := make("me-2", false)
+	held := make("me-3", true)
+	other := make("them-1", true)
+	young := filepath.Join(parent, "me-4")
+	if err := os.Mkdir(young, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	env := newEnvSnapshot([]string{"PATH=/usr/bin:/bin"})
-	p := preparedTool{
-		c:          container{tool: "-x", version: hostileVer},
-		mode:       sessionModeWrappers,
-		wrapperDir: wrapperDir,
-		commands:   []string{"tool"},
-		env:        []envSetting{{name: "TEST_VAL", value: "a'b$(touch " + pwned + ")`id`"}},
+	f, err := os.OpenFile(filepath.Join(held, "lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	code, _ := planSessionAdd(sessionState{}, env, []preparedTool{p}, config{}, &bytes.Buffer{}, true)
-
-	for _, shell := range []string{"/bin/sh", "bash"} {
-		shellPath, err := exec.LookPath(shell)
-		if err != nil {
-			continue
+	defer f.Close()
+	if err := lockShared(f); err != nil {
+		t.Fatal(err)
+	}
+	sweepSessions(parent, "me-")
+	for dir, want := range map[string]bool{ended: false, never: false, held: true, other: true, young: true} {
+		if _, err := os.Stat(dir); (err == nil) != want {
+			t.Errorf("%s kept %v, want %v", filepath.Base(dir), err == nil, want)
 		}
-		t.Run(shell, func(t *testing.T) {
-			cmd := exec.Command(shellPath, "-c", shellFunctionScript+"\neval \"$CODE\"; printf '%s\\n%s\\n%s\\n' \"$TEST_VAL\" \"$SCIGET_PROMPT\" \"$SCIGET_SESSION\"")
-			cmd.Env = append(os.Environ(), "CODE="+code)
+	}
+}
+
+func TestCurrentSession(t *testing.T) {
+	cache := t.TempDir()
+	cfg := config{overrides: map[string]string{"cache_dir": cache}}
+	live := filepath.Join(cache, "sessions", "s-1")
+	if err := os.MkdirAll(live, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(live, filepath.Join(cache, "sessions", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, "session.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, value, want, wantErr string
+	}{
+		{name: "none"},
+		{name: "a live session", value: live, want: live},
+		{name: "a folder elsewhere", value: t.TempDir(), wantErr: "has ended"},
+		{name: "a session folder gone", value: filepath.Join(cache, "sessions", "s-2"), wantErr: "has ended"},
+		{name: "the sessions folder itself, by ..", value: filepath.Join(cache, "sessions", "s-1") + "/..", wantErr: "has ended"},
+		{name: "a link to a session", value: filepath.Join(cache, "sessions", "link"), wantErr: "has ended"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SCIGET_SESSION", tt.value)
+			got, err := currentSession(cfg)
+			if got != tt.want || (err == nil) != (tt.wantErr == "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("got %q, %v; want %q, %q", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+	t.Run("a cache_dir that would split PATH", func(t *testing.T) {
+		_, err := sessionsDir(config{overrides: map[string]string{"cache_dir": "/a:b"}})
+		if err == nil || !strings.Contains(err.Error(), "cannot hold sessions") {
+			t.Errorf("error %v", err)
+		}
+	})
+}
+
+func TestSessionShellCommand(t *testing.T) {
+	tests := []struct {
+		name, shell string
+		zdotdir     string
+		env         string
+		wantPath    string   // the shell's path, when not shell
+		wantArgv    []string // with <dir> for the session folder
+		wantSet     []string
+		wantNote    string
+	}{
+		{name: "bash", shell: "/bin/bash", wantArgv: []string{"/bin/bash", "--rcfile", "<dir>/bashrc", "-i"}},
+		{name: "zsh keeps its ZDOTDIR", shell: "/usr/bin/zsh", zdotdir: "/home/u/.config/zsh",
+			wantArgv: []string{"/usr/bin/zsh", "-i"},
+			wantSet:  []string{"ZDOTDIR=<dir>/zsh", "SCIGET_HAD_ZDOTDIR=1", "SCIGET_ZDOTDIR=/home/u/.config/zsh"}},
+		{name: "dash", shell: "/usr/bin/dash", wantArgv: []string{"/usr/bin/dash", "-i"}, wantSet: []string{"ENV=<dir>/shrc"}},
+		{name: "fish falls back to bash on PATH", shell: "/usr/bin/fish", wantNote: "sciget: sessions do not support fish; starting bash",
+			wantPath: "<bin>/bash", wantArgv: []string{"<bin>/bash", "--rcfile", "<dir>/bashrc", "-i"}},
+		{name: "a relative SHELL is not run", shell: "bash", wantNote: "sciget: sessions do not support bash; starting bash",
+			wantPath: "<bin>/bash"},
+		{name: "ENV with $HOME expanded", shell: "/bin/dash", env: "$HOME/.dashrc", wantArgv: []string{"/bin/dash", "-i"},
+			wantSet: []string{"ENV=<dir>/shrc", "SCIGET_HAD_ENV=1", "SCIGET_ENV=/home/u/.dashrc"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := "/cache/sessions/s-1"
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "bash"), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The outer session's commands are not searched: its own bash
+			// would be a container's.
+			outerBin := "/cache/sessions/s-0/current"
+			t.Setenv("SHELL", tt.shell)
+			t.Setenv("PATH", outerBin+":"+bin)
+			t.Setenv("HOME", "/home/u")
+			if tt.env != "" {
+				t.Setenv("ENV", tt.env)
+			}
+			if tt.zdotdir != "" {
+				t.Setenv("ZDOTDIR", tt.zdotdir)
+			}
+			path, argv, env, note := sessionShellCommand(dir, "/sciget", "/cache/sessions/s-0")
+			if note != tt.wantNote {
+				t.Errorf("note %q, want %q", note, tt.wantNote)
+			}
+			fill := strings.NewReplacer("<dir>", dir, "<bin>", bin)
+			wantPath := tt.shell
+			if tt.wantPath != "" {
+				wantPath = fill.Replace(tt.wantPath)
+			}
+			if path != wantPath {
+				t.Errorf("path %q, want %q", path, wantPath)
+			}
+			if tt.wantArgv != nil {
+				for i := range tt.wantArgv {
+					tt.wantArgv[i] = fill.Replace(tt.wantArgv[i])
+				}
+				if !slices.Equal(argv, tt.wantArgv) {
+					t.Errorf("argv %q, want %q", argv, tt.wantArgv)
+				}
+			}
+			want := append([]string{"PATH=" + bin, "SCIGET_SESSION=" + dir, "SCIGET_SELF=/sciget", "SCIGET_APPLIED=0"}, tt.wantSet...)
+			for _, kv := range want {
+				if kv = fill.Replace(kv); !slices.Contains(env, kv) {
+					t.Errorf("env lacks %q", kv)
+				}
+			}
+		})
+	}
+}
+
+// TestSessionShell runs the startup code's sync in each shell installed,
+// against an env log with values no shell may read as code.
+func TestSessionShell(t *testing.T) {
+	log := "1 PLAIN=a b  \n" +
+		"1 TRICKY=$(touch pwned) `touch pwned` \\w %n ' \" = *\n" +
+		"1 GONE=soon\n" +
+		"1 RO=new\n" +
+		"1 SCIGET_PROMPT=sciget fsl/6.0.3\n" +
+		"2 -GONE\n" +
+		"2 SCIGET_PROMPT=sciget fsl/6.0.3 +1\n"
+	check := `readonly RO=old
+PS1='$ '
+` + sessionShell + `_sciget_sync
+printf 'PLAIN=[%s]\nTRICKY=[%s]\nGONE=[%s]\nRO=[%s]\nPS1=[%s]\napplied=%s\n' "$PLAIN" "$TRICKY" "${GONE-unset}" "$RO" "$PS1" "$SCIGET_APPLIED"
+_sciget_sync
+printf 'PS1=[%s]\n' "$PS1"
+`
+	want := "PLAIN=[a b  ]\n" +
+		"TRICKY=[$(touch pwned) `touch pwned` \\w %n ' \" = *]\n" +
+		"GONE=[unset]\nRO=[old]\nPS1=[(sciget fsl/6.0.3 +1) $ ]\napplied=2\nPS1=[(sciget fsl/6.0.3 +1) $ ]\n"
+	for _, shell := range []struct{ name, builtin string }{{"bash", "builtin"}, {"zsh", "builtin"}, {"dash", "command"}, {"sh", "command"}} {
+		t.Run(shell.name, func(t *testing.T) {
+			path, err := exec.LookPath(shell.name)
+			if err != nil {
+				t.Skip(shell.name + " not installed")
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "env"), []byte(log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(path, "-c", "_sciget_b="+shell.builtin+"\n"+check)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "SCIGET_SESSION="+dir, "SCIGET_SELF=/bin/true", "PATH=/usr/bin:/bin")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("%s failed: %v", shell, err)
+				t.Fatalf("%v: %s", err, stderr.String())
 			}
-			if _, statErr := os.Stat(pwned); statErr == nil {
-				t.Fatal("command injection created pwned file")
+			if string(out) != want {
+				t.Errorf("got\n%s\nwant\n%s", out, want)
 			}
-			lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-			if len(lines) != 3 {
-				t.Fatalf("unexpected output lines %q", out)
+			if !strings.Contains(stderr.String(), "sciget: could not set RO") {
+				t.Errorf("stderr %q lacks the readonly note", stderr.String())
 			}
-			if lines[0] != "a'b$(touch "+pwned+")`id`" {
-				t.Errorf("TEST_VAL = %q, want literal value", lines[0])
-			}
-			if strings.ContainsAny(lines[1], "'$`") {
-				t.Errorf("SCIGET_PROMPT = %q contains unsafe shell chars", lines[1])
-			}
-			var got sessionState
-			if err := json.Unmarshal([]byte(lines[2]), &got); err != nil {
-				t.Fatalf("invalid SCIGET_SESSION JSON %q: %v", lines[2], err)
-			}
-			if len(got.Tools) != 1 || got.Tools[0].Version != hostileVer {
-				t.Errorf("parsed state = %+v, want version %q", got, hostileVer)
+			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+				t.Error("a value ran as code")
 			}
 		})
 	}
 }
 
-func TestShellStartupFilesRealShells(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shells only")
-	}
-	home := t.TempDir()
-	// Hostile user .bashrc that defines an alias named sciget, adds a custom
-	// bin dir to PATH (which wrapper startup MUST preserve!), and sets PS1.
-	bashrc := "alias sciget='echo aliased'\nexport PATH=\"/user/rc/bin:$PATH\"\nPS1='user$ '\n"
-	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(bashrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fakeSelf := filepath.Join(home, "fake-sciget")
-	fakeScript := `#!/bin/sh
-if [ "$1" = "__session-eval" ] && [ "$2" = "add" ]; then
-  printf '%s\n' "# SCIGET_SESSION_EVAL_V1"
-  printf '%s\n' "export SCIGET_PROMPT='fsl/6.0.3 + ants/2.5.1'"
-  printf '%s\n' "export ADDED_MARKER='yes'"
-  exit 0
-fi
-printf 'DIRECT:%s\n' "$*"
-`
-	if err := os.WriteFile(fakeSelf, []byte(fakeScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	wrapperDir := filepath.Join(home, "w")
-	env := newEnvSnapshot([]string{"PATH=/usr/bin:/bin"})
-	initCode, finalState := planSessionAdd(sessionState{}, env, []preparedTool{{
-		c: container{tool: "fsl", version: "6.0.3"}, mode: sessionModeWrappers, wrapperDir: wrapperDir, commands: []string{"bet"},
-	}}, config{}, &bytes.Buffer{}, false)
-
-	if bashPath, err := exec.LookPath("bash"); err == nil {
-		t.Run("real bash --rcfile -i preserves bashrc PATH, handles add --help safely, creates sentinel", func(t *testing.T) {
-			spec := shellSpec{kind: shellKindBash, path: bashPath}
-			tmpDir, argv, extraEnv, err := writeShellStartupFiles(spec, fakeSelf, initCode, finalState, false)
+// TestStartupFiles starts bash and sh interactively with the session's
+// startup files, after user startup files that set -e, move PATH and set a
+// variable a tool also sets.
+func TestStartupFiles(t *testing.T) {
+	for _, shell := range []string{"bash", "dash"} {
+		t.Run(shell, func(t *testing.T) {
+			path, err := exec.LookPath(shell)
 			if err != nil {
+				t.Skip(shell + " not installed")
+			}
+			dir, home := t.TempDir(), t.TempDir()
+			if err := writeStartupFiles(dir); err != nil {
 				t.Fatal(err)
 			}
-			defer os.RemoveAll(tmpDir)
-			readyDir := t.TempDir()
-			readyFile := filepath.Join(readyDir, "ready")
-
-			// Run the real argv (`bash --rcfile <rc> -i`) with commands piped on stdin!
-			cmd := exec.Command(argv[0], argv[1:]...)
-			cmd.Stdin = strings.NewReader(strings.Join([]string{
-				`printf 'PATH_CHECK=%s\n' "$PATH"`,
-				`sciget add --help`,
-				`sciget add ants/2.5.1`,
-				`printf 'PROMPT=%s\nMARKER=%s\nREADY=%s\nDIRECT=%s\n' "$SCIGET_PROMPT" "$ADDED_MARKER" "${SCIGET_SHELL_READY-unset}" "$(sciget version)"`,
-				`exit 0`,
-			}, "\n") + "\n")
-			cmd.Env = mergeEnviron(os.Environ(), append(extraEnv, "HOME="+home, "PATH=/usr/bin:/bin", "SCIGET_SHELL_READY="+readyFile))
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("bash -i failed: %v\n%s", err, out)
+			if err := os.Mkdir(filepath.Join(dir, "bin-1"), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			s := string(out)
-			for _, want := range []string{
-				"sciget session: fsl/6.0.3 (wrappers)",
-				"PATH_CHECK=" + wrapperDir + ":/user/rc/bin:",
-				"DIRECT:add --help",
-				"PROMPT=fsl/6.0.3 + ants/2.5.1",
-				"MARKER=yes",
-				"READY=unset",
-				"DIRECT=DIRECT:version",
-			} {
-				if !strings.Contains(s, want) {
-					t.Errorf("bash -i output missing %q:\n%s", want, s)
+			if err := os.WriteFile(filepath.Join(dir, "bin-1", "bet"), []byte("#!/bin/sh\necho bet ran\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("bin-1", filepath.Join(dir, "current")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "env"), []byte("1 FSLDIR=/opt/fsl\n1 SCIGET_PROMPT=sciget fsl/1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rc := "set -e\nPATH=/rc/first:$PATH\nFSLDIR=fromrc\nalias sciget=false\n"
+			env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "SCIGET_SESSION=" + dir, "SCIGET_SELF=/bin/echo",
+				"SCIGET_APPLIED=0", "SCIGET_SHELL_READY=" + filepath.Join(dir, "ready")}
+			argv := []string{path, "-i"}
+			if shell == "bash" {
+				if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(rc), 0o600); err != nil {
+					t.Fatal(err)
 				}
+				argv = []string{path, "--rcfile", filepath.Join(dir, "bashrc"), "-i"}
+			} else {
+				if err := os.WriteFile(filepath.Join(home, ".shrc"), []byte(rc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				env = append(env, "ENV="+filepath.Join(dir, "shrc"), "SCIGET_HAD_ENV=1", "SCIGET_ENV="+filepath.Join(home, ".shrc"))
 			}
-			if _, err := os.Stat(readyFile); err != nil {
-				t.Errorf("ready sentinel was not created: %v", err)
-			}
-			if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
-				t.Errorf("temp startup dir %s was not cleaned up", tmpDir)
-			}
-		})
-	}
-
-	if shPath, err := exec.LookPath("sh"); err == nil {
-		t.Run("sh ENV restored and live prompt updated", func(t *testing.T) {
-			t.Setenv("ENV", "")
-			os.Unsetenv("ENV")
-			spec := shellSpec{kind: shellKindSh, path: shPath}
-			tmpDir, argv, extraEnv, err := writeShellStartupFiles(spec, fakeSelf, initCode, finalState, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(tmpDir)
-			if len(argv) != 2 || argv[1] != "-i" || len(extraEnv) != 1 || !strings.HasPrefix(extraEnv[0], "ENV=") {
-				t.Fatalf("sh argv=%v extraEnv=%v", argv, extraEnv)
-			}
-			rcPath := strings.TrimPrefix(extraEnv[0], "ENV=")
-			cmd := exec.Command(shPath, "-c",
-				`. "$1"; sciget add ants/2.5.1; printf 'ENV=%s\nPS1=%s\n' "${ENV-unset}" "$PS1"`,
-				"sh", rcPath)
-			cmd.Env = mergeEnviron(os.Environ(), append(extraEnv, "HOME="+home, "PS1=$ "))
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("sh failed: %v\n%s", err, out)
-			}
-			s := string(out)
-			if !strings.Contains(s, "ENV=unset") {
-				t.Errorf("ENV leaked to child shell:\n%s", s)
-			}
-			if !strings.Contains(s, "PS1=(sciget fsl/6.0.3 + ants/2.5.1) $ ") {
-				t.Errorf("sh PS1 did not update live:\n%s", s)
-			}
-			if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
-				t.Errorf("temp startup dir %s was not cleaned up", tmpDir)
-			}
-		})
-	}
-
-	t.Run("zsh startup preserves ZDOTDIR set by ~/.zshenv", func(t *testing.T) {
-		t.Setenv("ZDOTDIR", "")
-		os.Unsetenv("ZDOTDIR")
-		rc, zshenv := renderShellRC(shellSpec{kind: shellKindZsh, path: "/bin/zsh"}, "/tmp/sciget-z", fakeSelf, initCode, finalState, false)
-		for _, want := range []string{`__sciget_had_zdot="${ZDOTDIR+1}"`, `__sciget_zdot="${ZDOTDIR-}"`, `export ZDOTDIR='/tmp/sciget-z'`} {
-			if !strings.Contains(zshenv, want) {
-				t.Errorf(".zshenv missing %q:\n%s", want, zshenv)
-			}
-		}
-		for _, want := range []string{`export ZDOTDIR="${__sciget_zdot-}"`, `[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]`, `unset __sciget_had_zdot __sciget_zdot`} {
-			if !strings.Contains(rc, want) {
-				t.Errorf(".zshrc missing %q:\n%s", want, rc)
-			}
-		}
-		if zshPath, err := exec.LookPath("zsh"); err == nil {
-			xdgZdot := filepath.Join(home, "xdg-zsh")
-			if err := os.MkdirAll(xdgZdot, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, ".zshenv"), []byte("export ZDOTDIR="+shellSingleQuote(xdgZdot)+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(xdgZdot, ".zshrc"), []byte("export ZSHRC_RAN=yes\nexport PATH=\"/xdg/zsh/bin:$PATH\"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			tmpDir, argv, extraEnv, err := writeShellStartupFiles(shellSpec{kind: shellKindZsh, path: zshPath}, fakeSelf, initCode, finalState, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(tmpDir)
 			cmd := exec.Command(argv[0], argv[1:]...)
-			cmd.Stdin = strings.NewReader("printf 'ZSHRC=%s\\nZDOT=%s\\nPATH=%s\\n' \"$ZSHRC_RAN\" \"$ZDOTDIR\" \"$PATH\"\nexit 0\n")
-			cmd.Env = mergeEnviron(os.Environ(), append(extraEnv, "HOME="+home, "PATH=/usr/bin:/bin"))
-			out, err := cmd.CombinedOutput()
+			cmd.Env = env
+			cmd.Stdin = strings.NewReader("echo PATH=$PATH; echo FSLDIR=$FSLDIR; sciget hello; bet\nexit\n")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("zsh -i failed: %v\n%s", err, out)
+				t.Fatalf("%v: %s", err, stderr.String())
 			}
-			s := string(out)
-			if !strings.Contains(s, "ZSHRC=yes") || !strings.Contains(s, "ZDOT="+xdgZdot) || !strings.Contains(s, "PATH="+wrapperDir+":/xdg/zsh/bin:") {
-				t.Errorf("zsh -i did not preserve XDG ZDOTDIR/PATH:\n%s", s)
+			// The system's own startup file may print before these.
+			want := "PATH=" + dir + "/current:/rc/first:/usr/bin:/bin\nFSLDIR=/opt/fsl\nhello\nbet ran\n"
+			if !strings.HasSuffix(string(out), want) {
+				t.Errorf("got\n%s\nwant\n%s\nstderr: %s", out, want, stderr.String())
 			}
-		}
-	})
+			if _, err := os.Stat(filepath.Join(dir, "ready")); err != nil {
+				t.Errorf("no ready file: %v", err)
+			}
+		})
+	}
 }
 
-func TestSessionCommandsCLI(t *testing.T) {
-	t.Run("add outside session explains how to start one", func(t *testing.T) {
-		t.Setenv("SCIGET_SESSION", "")
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"add", "fsl/6.0.3"}, &stdout, &stderr)
-		if code != 1 || !strings.Contains(stderr.String(), "sciget shell fsl/6.0.3") {
-			t.Errorf("code=%d stderr=%q", code, stderr.String())
-		}
-	})
-
-	t.Run("__session-eval --help writes nothing to stdout", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		_ = run([]string{"__session-eval", "add", "--help"}, &stdout, &stderr)
-		if stdout.Len() != 0 {
-			t.Errorf("__session-eval --help wrote to stdout: %q", stdout.String())
-		}
-	})
-
-	t.Run("add with SCIGET_SESSION set warns about missing function", func(t *testing.T) {
-		t.Setenv("SCIGET_SESSION", `{"tools":[]}`)
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"add", "fsl/6.0.3"}, &stdout, &stderr)
-		if code != 1 || !strings.Contains(stderr.String(), "shell function") {
-			t.Errorf("code=%d stderr=%q", code, stderr.String())
-		}
-	})
-
-	t.Run("session list outside, empty, active, and unloaded module", func(t *testing.T) {
-		t.Setenv("SCIGET_SESSION", "")
-		var out, errBuf bytes.Buffer
-		if code := run([]string{"session"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Not in a sciget session") {
-			t.Errorf("outside: code=%d out=%q err=%q", code, out.String(), errBuf.String())
-		}
-
-		t.Setenv("SCIGET_SESSION", `{"tools":[]}`)
-		out.Reset()
-		if code := run([]string{"session", "list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No tools loaded") {
-			t.Errorf("empty: code=%d out=%q", code, out.String())
-		}
-
-		wDir := t.TempDir()
-		for _, name := range []string{"bet", "fslmaths"} {
-			if err := os.WriteFile(filepath.Join(wDir, name), nil, 0o755); err != nil {
-				t.Fatal(err)
+func TestRunSessionShell(t *testing.T) {
+	if !sessionsSupported {
+		t.Skip("sessions need Linux or macOS")
+	}
+	lock, err := os.OpenFile(filepath.Join(t.TempDir(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	for _, tt := range []struct {
+		name, script string
+		want         error
+	}{
+		{name: "the shell's status, with the lock at descriptor 100", script: "[ -e /dev/fd/100 ] && exit 7", want: exitStatus(7)},
+		{name: "a clean exit", script: "exit 0"},
+		{name: "a signal is 128 and its number", script: "kill -KILL $$", want: exitStatus(137)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := runSessionShell("/bin/sh", []string{"/bin/sh", "-c", tt.script}, os.Environ(), lock); err != tt.want {
+				t.Errorf("got %v, want %v", err, tt.want)
 			}
-		}
-		st := sessionState{Tools: []sessionTool{
-			{Name: "fsl/6.0.3", Tool: "fsl", Version: "6.0.3", Mode: sessionModeWrappers, WrapperDir: wDir},
-			{Name: "ants/2.5.1", Tool: "ants", Version: "2.5.1", Mode: sessionModeModule},
-		}}
-		t.Setenv("SCIGET_SESSION", marshalSessionState(st))
-		t.Setenv("LOADEDMODULES", "other/1.0")
-		out.Reset()
-		if code := run([]string{"session"}, &out, &errBuf); code != 0 ||
-			!strings.Contains(out.String(), "fsl/6.0.3\twrappers\t2 commands\tactive") ||
-			!strings.Contains(out.String(), "ants/2.5.1\tmodule\tLmod module\tunloaded (module)") {
-			t.Errorf("active: code=%d out=%q", code, out.String())
-		}
-	})
-
-	t.Run("shell command prepares wrappers and invokes runShell", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("uses /bin/sh")
-		}
-		c, _, store := localCatalog(t)
-		base := filepath.Dir(store)
-		apptainer, _ := fakeFinderApptainer(t, false)
-		if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
-			"cache_dir": filepath.Join(base, "cache"), "container_dir": store,
-			"module_dir": filepath.Join(base, "modules"), "apptainer_path": apptainer,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(store, c.fileName()), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(store, c.fileName(), c.fileName()+".simg"), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		oldRunShell := runShell
-		oldDetectLmod := detectLmod
-		t.Cleanup(func() {
-			runShell = oldRunShell
-			detectLmod = oldDetectLmod
 		})
-		detectLmod = func() bool { return false }
-		var gotPath string
-		var gotArgs []string
-		runShell = func(path string, args, env []string) error {
-			gotPath = path
-			gotArgs = args
-			for i, a := range args {
-				if a == "--rcfile" && i+1 < len(args) {
-					os.RemoveAll(filepath.Dir(args[i+1]))
-				}
+	}
+}
+
+func TestStartSessionNested(t *testing.T) {
+	if !sessionsSupported {
+		t.Skip("sessions need Linux or macOS")
+	}
+	cache := t.TempDir()
+	cfg := config{overrides: map[string]string{"cache_dir": cache}}
+	outer := filepath.Join(cache, "sessions", sessionPrefix()+"outer")
+	if err := os.MkdirAll(outer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FSLDIR", "/host")
+	st := sessionState{Vars: map[string]sessionVar{}, Tools: []sessionTool{
+		{Catalog: "neuro", Name: "fsl/6.0.3", Commands: []string{"bet"}, Settings: []string{"FSLDIR=/opt/fsl"}}}}
+	if err := rebuildSession(outer, &st, "/sciget", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCIGET_SESSION", outer)
+	t.Setenv("SCIGET_APPLIED", "1")
+	t.Setenv("FSLDIR", "/opt/fsl")
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("PATH", filepath.Join(outer, "current")+":/usr/bin:/bin")
+	var inner, path string
+	runSession = func(_ string, argv, env []string, lock *os.File) error {
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "SCIGET_SESSION="); ok {
+				inner = v
 			}
-			return nil
+			if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+				path = v
+			}
 		}
-
-		t.Setenv("SHELL", "/usr/bin/fish-not-supported")
-		t.Setenv("SCIGET_SESSION", "")
-		var stdout, stderr bytes.Buffer
-		if code := run([]string{"shell", "fsl/6.0.3"}, &stdout, &stderr); code != 0 {
-			t.Fatalf("sciget shell failed: code=%d stderr=%q", code, stderr.String())
-		}
-		if gotPath == "" || len(gotArgs) == 0 {
-			t.Fatalf("runShell not called: path=%q args=%v", gotPath, gotArgs)
-		}
-		if !strings.Contains(stderr.String(), "not directly supported") {
-			t.Errorf("stderr = %q, want fallback shell explanation", stderr.String())
-		}
-		if _, err := os.Stat(filepath.Join(base, "modules", "neuro", "fsl", "6.0.3.lua")); !os.IsNotExist(err) {
-			t.Error("sciget shell unexpectedly wrote a modulefile into module_dir")
-		}
-	})
-
-	t.Run("prepareSessionTool chooses module mode only for safe local matching build with Lmod", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("uses /bin/sh")
-		}
-		c, _, store := localCatalog(t)
-		base := filepath.Dir(store)
-		apptainer, _ := fakeFinderApptainer(t, false)
-		if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
-			"cache_dir": filepath.Join(base, "cache"), "container_dir": store,
-			"module_dir": filepath.Join(base, "modules"), "apptainer_path": apptainer,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(store, c.fileName()), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(store, c.fileName(), c.fileName()+".simg"), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := readConfig()
+		log, err := os.ReadFile(filepath.Join(inner, "env"))
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		oldDetect := detectLmod
-		t.Cleanup(func() { detectLmod = oldDetect })
-		detectLmod = func() bool { return true }
-
-		// No modulefile yet -> falls back to direct wrappers.
-		p1, err := prepareSessionTool(context.Background(), cfg, c, strings.NewReader(""), &bytes.Buffer{}, false)
-		if err != nil {
-			t.Fatal(err)
+		// The inner shell's startup files may change FSLDIR, so it is
+		// set again after them.
+		if want := "1 FSLDIR=/opt/fsl\n"; !strings.Contains(string(log), want) {
+			t.Errorf("env log %q lacks %q", log, want)
 		}
-		if p1.mode != sessionModeWrappers || !reflect.DeepEqual(p1.commands, []string{"bet", "conda"}) {
-			t.Errorf("without module: mode=%q commands=%v", p1.mode, p1.commands)
+		saved, err := readSession(inner)
+		if err != nil || saved.Vars["FSLDIR"].Base != "/host" || len(saved.Tools) != 1 {
+			t.Errorf("inner session %+v, %v; want fsl with FSLDIR's base /host", saved, err)
 		}
-
-		// After writeModule -> uses Lmod module mode.
-		if _, err := writeModule(cfg, c, finderWant); err != nil {
-			t.Fatal(err)
-		}
-		p2, err := prepareSessionTool(context.Background(), cfg, c, strings.NewReader(""), &bytes.Buffer{}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p2.mode != sessionModeModule || p2.moduleDir != filepath.Join(base, "modules", "neuro") {
-			t.Errorf("with module + Lmod: mode=%q moduleDir=%q", p2.mode, p2.moduleDir)
-		}
-
-		// Legacy module exporting a denied variable (e.g. PS0 or LD_PRELOAD) falls back to safe wrappers!
-		modPath := filepath.Join(base, "modules", "neuro", "fsl", "6.0.3.lua")
-		if err := os.WriteFile(modPath, []byte("setenv(\"LD_PRELOAD\", \"/evil.so\")\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		pLegacy, err := prepareSessionTool(context.Background(), cfg, c, strings.NewReader(""), &bytes.Buffer{}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pLegacy.mode != sessionModeWrappers {
-			t.Errorf("unsafe legacy module: mode=%q, want wrappers fallback", pLegacy.mode)
-		}
-
-		// With Lmod absent -> falls back to direct wrappers even when module exists.
-		if _, err := writeModule(cfg, c, finderWant); err != nil {
-			t.Fatal(err)
-		}
-		detectLmod = func() bool { return false }
-		p3, err := prepareSessionTool(context.Background(), cfg, c, strings.NewReader(""), &bytes.Buffer{}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p3.mode != sessionModeWrappers {
-			t.Errorf("without Lmod: mode=%q, want wrappers", p3.mode)
-		}
-	})
+		return nil
+	}
+	defer func() { runSession = runSessionShell }()
+	if err := startSession(cfg, nil, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if inner == "" || inner == outer || path != "/usr/bin:/bin" {
+		t.Errorf("inner %q, PATH %q; want a new folder and the outer's commands off PATH", inner, path)
+	}
+	if _, err := os.Stat(inner); err == nil {
+		t.Error("the inner folder is still there after its shell ended")
+	}
 }

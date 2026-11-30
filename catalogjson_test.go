@@ -25,7 +25,19 @@ func TestParseCatalogJSON(t *testing.T) {
 			want: catalogJSON{SchemaVersion: 1, AppJSONURL: "a", DownloadURLs: []string{"https://a.example/{file}"}}},
 		{name: "no schemaVersion", json: `{"appJsonUrl": "a", "downloadUrls": ["https://a.example/{file}"]}`,
 			wantErr: "schemaVersion must be 1"},
-		{name: "newer schemaVersion", json: `{"schemaVersion": 2}`, wantErr: "schemaVersion 2 needs a newer sciget"},
+		{name: "newer schemaVersion", json: `{"schemaVersion": 3}`, wantErr: "schemaVersion 3 needs a newer sciget"},
+		{name: "module catalog", json: `{"schemaVersion": 2, "init": "/cvmfs/x/init/bash", "appJsonUrl": "apps.json"}`,
+			want: catalogJSON{SchemaVersion: 2, Init: "/cvmfs/x/init/bash", AppJSONURL: "apps.json"}},
+		{name: "init in version 1", json: `{"schemaVersion": 1, "init": "/cvmfs/x/init/bash"}`, wantErr: "init needs schemaVersion 2"},
+		{name: "version 2 without init", json: `{"schemaVersion": 2, "appJsonUrl": "apps.json"}`, wantErr: "schemaVersion 2 needs init"},
+		{name: "module catalog without apps", json: `{"schemaVersion": 2, "init": "/i"}`, wantErr: "a module catalog needs appJsonUrl"},
+		{name: "module catalog with mirrors", json: `{"schemaVersion": 2, "init": "/i", "appJsonUrl": "a", "downloadUrls": ["https://x/{file}"]}`,
+			wantErr: "a module catalog has no downloadUrls"},
+		{name: "relative init", json: `{"schemaVersion": 2, "init": "init/bash", "appJsonUrl": "a"}`, wantErr: "must be an absolute path"},
+		{name: "init with ..", json: `{"schemaVersion": 2, "init": "/cvmfs/../tmp/x", "appJsonUrl": "a"}`, wantErr: "must be a clean path"},
+		{name: "init with a trailing slash", json: `{"schemaVersion": 2, "init": "/cvmfs/x/", "appJsonUrl": "a"}`, wantErr: "must be a clean path"},
+		{name: "init with a control character", json: `{"schemaVersion": 2, "init": "/cvmfs/x\u001b[2J", "appJsonUrl": "a"}`,
+			wantErr: "has a control character"},
 		{name: "an empty catalog", json: `{"schemaVersion": 1, "title": "Soon"}`,
 			want: catalogJSON{SchemaVersion: 1, Title: "Soon"}},
 		{name: "an empty appJsonUrl is an empty catalog", json: `{"schemaVersion": 1, "appJsonUrl": ""}`,
@@ -59,7 +71,7 @@ func TestParseCatalogJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.SchemaVersion != tt.want.SchemaVersion || got.Title != tt.want.Title || got.Description != tt.want.Description ||
-				got.AppJSONURL != tt.want.AppJSONURL || !slices.Equal(got.DownloadURLs, tt.want.DownloadURLs) {
+				got.AppJSONURL != tt.want.AppJSONURL || !slices.Equal(got.DownloadURLs, tt.want.DownloadURLs) || got.Init != tt.want.Init {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})

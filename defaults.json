@@ -81,6 +81,10 @@
   "tmp_vars": ["TMP", "TMPDIR", "TEMP", "TEMPDIR"],
   "tmp_target": "/tmp",
   "use_catalog_args": true,
+  "arch_from_names": true,
+  "arch_amd64": ["x86_64", "amd64", "x64", "x86-64"],
+  "arch_arm64": ["aarch64", "arm64"],
+  "arch_any": ["any", "all", "noarch"],
   "max_catalog_size": 67108864,
   "display_start_command": [],
   "display_start_seconds": 30,
@@ -89,5 +93,6 @@
   "update_url": "https://github.com/scigetorg/sciget/releases/latest",
   "warn_missing_checksum": false,
   "auto_pull": false,
-  "parallel_pulls": 3
+  "parallel_pulls": 3,
+  "lmod_init_roots": ["/cvmfs/software.eessi.io"]
 }

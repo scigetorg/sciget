@@ -20,12 +20,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Hooks replaced in tests to exercise cancellation around the publish commit point.
-var (
-	beforePullPublish = func() {}
-	renamePullFile    = os.Rename
-)
-
 // pullContainer downloads c into the store unless its build is already on
 // the machine, and returns where it is and whether it was downloaded. It tries
 // each of its catalog's download URLs in turn until one gives a file of the right size
@@ -53,9 +47,6 @@ func pullContainer(ctx context.Context, cfg config, c container, progress func(h
 		return location{}, false, err
 	}
 	dest := filepath.Join(dir, relative)
-	if info, err := os.Stat(dest); err == nil && info.IsDir() {
-		return location{}, false, fmt.Errorf("cannot download %s: %s is a directory (move or remove that sandbox first)", c.name(), dest)
-	}
 	urls, err := downloadURLs(c)
 	if err != nil {
 		return location{}, false, err
@@ -99,35 +90,23 @@ func pullContainer(ctx context.Context, cfg config, c container, progress func(h
 		if err == nil {
 			err = checkImage(ctx, apptainerPath, global, tmp)
 			if err == nil {
-				// downloadFile already verified published size and SHA-256;
-				// check only the 64-byte SIF header here (requiring positive
-				// arch verification on ambiguous paths without a checksum).
-				requireArch := c.ambiguousStore && c.published.sha256 == ""
-				ok, verifyErr := matchesLocalStore(tmp, c, false, requireArch)
-				if verifyErr != nil {
-					err = verifyErr
-				} else if !ok {
-					err = fmt.Errorf("downloaded image does not verify as %s for %s", c.name(), expectedStoreArch(c))
-				}
-			}
-			if err == nil {
 				err = os.Chmod(tmp, 0o644)
 			}
 			if err == nil {
-				beforePullPublish()
+				// A cancel after the check must not leave the image in place.
 				err = context.Cause(ctx)
 			}
 			if err == nil {
-				err = renamePullFile(tmp, dest)
+				err = os.Rename(tmp, dest)
 			}
 			if err != nil {
 				os.Remove(tmp)
 			}
 		}
+		if err != nil && ctx.Err() != nil {
+			return location{}, false, fmt.Errorf("pulling %s: %w", c.name(), context.Cause(ctx))
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return location{}, false, fmt.Errorf("pulling %s: %w", c.name(), context.Cause(ctx))
-			}
 			failures = append(failures, fmt.Sprintf("%s: %v", host, err))
 			continue
 		}
@@ -399,7 +378,7 @@ func printPulled(stdout io.Writer, c container, loc location, downloaded bool) e
 }
 
 func newPullCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "pull <tool/version>...",
 		Short: "Download containers to this machine",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -410,10 +389,10 @@ func newPullCommand() *cobra.Command {
 		},
 		// Every argument is a name, so each is completed.
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completeContainerNames(cmd, nil, toComplete)
+			return completeUsedNames(cmd, toComplete, true)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cs, err := lookupContainers(args)
+			cs, err := lookupContainers(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -426,20 +405,30 @@ func newPullCommand() *cobra.Command {
 			return pullAll(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg, cs)
 		},
 	}
+	addCatalogFlag(cmd)
+	return cmd
 }
 
 // lookupContainers returns the winning container for each name, once each,
-// so every name is checked before anything is downloaded.
-func lookupContainers(names []string) ([]container, error) {
-	containers, err := readContainers()
+// so every name is checked, and refused if it is a module, before anything
+// is downloaded. cmd's --catalog, if given, picks the catalog to look in.
+func lookupContainers(cmd *cobra.Command, names []string) ([]container, error) {
+	catalogName, err := catalogFlag(cmd)
+	if err != nil {
+		return nil, err
+	}
+	containers, err := readContainers(catalogName)
 	if err != nil {
 		return nil, err
 	}
 	var cs []container
 	for _, name := range names {
-		c, err := lookupContainer(containers, name)
+		c, err := lookupContainer(containers, name, catalogName)
 		if err != nil {
 			return nil, err
+		}
+		if len(c.modules) > 0 {
+			return nil, fmt.Errorf("%s in catalog %s is a module; there is nothing to download", c.name(), c.catalog)
 		}
 		if !slices.ContainsFunc(cs, func(x container) bool { return x.name() == c.name() }) {
 			cs = append(cs, c)

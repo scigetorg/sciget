@@ -62,7 +62,7 @@ func storePath(cfg config, c container) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return findStoreContainer(dir, layout, c)
+	return findContainer(dir, layout, c)
 }
 
 // moduleUseLine returns the module use command for catalog's module
@@ -82,7 +82,7 @@ func moduleUseLine(cfg config, catalog string) (string, error) {
 }
 
 func newInstallCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "install <tool/version>...",
 		Short: "Download containers and make their modules",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -93,10 +93,10 @@ func newInstallCommand() *cobra.Command {
 		},
 		// Every argument is a name, so each is completed.
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completeContainerNames(cmd, nil, toComplete)
+			return completeUsedNames(cmd, toComplete, true)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cs, err := lookupContainers(args)
+			cs, err := lookupContainers(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -141,4 +141,6 @@ func newInstallCommand() *cobra.Command {
 			return nil
 		},
 	}
+	addCatalogFlag(cmd)
+	return cmd
 }
