@@ -119,7 +119,7 @@ func TestLoadCatalog(t *testing.T) {
 				"bet-fsl 6.0.3": {"version": "1", "exec": "bet"},
 				"hidden-fsl 6.0.3": {"version": "1", "exec": "x", "show_in_applist": false},
 				"blank-fsl 6.0.3": {"version": "1", "exec": "  "}}}}`,
-			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"bet:bet", "fsleyesGUI:fsleyes"}},
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"bet:bet", "fsleyes:fsleyes"}},
 		{name: "label with a space",
 			json: `{"napari": {"apps": {"napari GUI-napari 0.9.2": {"version": "20250101", "exec": "napari"}}}}`,
 			want: []string{"napari/0.9.2 napari_0.9.2_20250101 [] graphical"}},
@@ -143,7 +143,7 @@ func TestLoadCatalog(t *testing.T) {
 			json: `{"fsl": {"apps": {
 				"fsleyesGUI-fsl 6.0.3": {"version": "1", "exec": "fsleyes"},
 				"armGUI-fsl 6.0.3": {"version": "1", "exec": "arm", "architecture": "aarch64"}}}}`,
-			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"fsleyesGUI:fsleyes"}},
+			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"fsleyes:fsleyes"}},
 		{name: "arch word in the tool hides it on another machine", arch: "amd64", archFromNames: true,
 			json: `{"ants_arm64": {"apps": {"ants_arm64 2.6.5": {"version": "1", "image": "ants_arm64_2.6.5"}}}}`,
 			want: []string{"ants_arm64/2.6.5 ants_arm64_2.6.5_1 [] hidden"}},

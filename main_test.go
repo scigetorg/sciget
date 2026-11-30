@@ -128,6 +128,8 @@ func TestRun(t *testing.T) {
 		"modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]`
 	const gpuApps = `[{"name": "gromacs", "version": "2026.2", "modules": ["EESSI/2025.06", "GROMACS/2026.2-foss-2025b"]},
 		{"name": "gromacs", "version": "2026.2-cuda", "gpu": "cuda", "modules": ["EESSI/2025.06", "GROMACS/2026.2-foss-2025b-CUDA-12.9.1"]}]`
+	const guiApps = `[{"name": "octave", "version": "11.1.0", "modules": ["EESSI/2025.06", "Octave/11.1.0-foss-2025b"],
+		"launchers": [{"label": "GNU Octave", "exec": "octave --gui"}, {"label": "Octave CLI", "exec": "octave"}]}]`
 	const fuseCatalog = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--bind", "/dev/fuse"]}}}}`
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -563,6 +565,12 @@ func TestRun(t *testing.T) {
 		{name: "info of a GPU build with a GPU", args: []string{"info", "gromacs/2026.2-cuda"},
 			catalogs: []testCatalog{{name: "eessi", apps: gpuApps, init: physicalCwd + "/main_test.go"}},
 			config:   `{"gpu_cuda_check": ["` + physicalCwd + `/go.mod"]}`, wantStdoutHas: "\nGPU:         NVIDIA (cuda)\nInit:"},
+		{name: "find marks a module entry with launchers", args: []string{"find", "octave"},
+			catalogs:   []testCatalog{{name: "eessi", apps: guiApps, init: physicalCwd + "/main_test.go"}},
+			wantStdout: "octave/11.1.0\teessi\t\tyes\t\n"},
+		{name: "info lists a module entry's launchers", args: []string{"info", "octave/11.1.0"},
+			catalogs:      []testCatalog{{name: "eessi", apps: guiApps, init: physicalCwd + "/main_test.go"}},
+			wantStdoutHas: "Modules:     EESSI/2025.06 Octave/11.1.0-foss-2025b\nGUI:         GNU Octave (octave --gui), Octave CLI (octave)\nInit:"},
 		{name: "gpu_cuda_check must be absolute", args: []string{"config", "set", "gpu_cuda_check", `["dev/nvidia0"]`},
 			config: "{}", wantCode: 2, wantStderrHas: "must be an absolute path"},
 		{name: "gpu_cuda_check is checked after a star", args: []string{"config", "set", "gpu_cuda_check", `["/dev/nvidia*["]`},

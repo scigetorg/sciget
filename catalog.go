@@ -32,7 +32,7 @@ type container struct {
 	catalog       string   // the name of the catalog it comes from
 	mirrors       []string // the catalog's download URLs, with {file}
 	shadowed      bool     // another catalog in use provides the same name
-	entries       []entry  // visible entries with a command, in key order
+	entries       []entry  // graphical entries: a container's visible ones in key order, a module entry's launchers in catalog order
 	published     download // the image's size and SHA-256, if the catalog gives them
 
 	// A module catalog's entries have no image: they are host modules.
@@ -42,11 +42,11 @@ type container struct {
 	description string
 }
 
-// entry is a visible catalog entry that runs a command in its container,
-// such as a graphical program.
+// entry is a graphical program of a catalog entry: a visible container
+// entry with a command, or a module entry's launcher.
 type entry struct {
-	key   string // "fsleyesGUI-fsl 6.0.3"
-	label string // "fsleyesGUI"
+	key   string // "fsleyesGUI-fsl 6.0.3"; empty for a module entry's launcher
+	label string // "fsleyes", the key before "-" without "GUI"; or a launcher's label
 	exec  string // "fsleyes"
 }
 
@@ -422,7 +422,7 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 				c.hidden = false
 				if app.Exec != "" {
 					label, _, _ := strings.Cut(key, "-")
-					c.entries = append(c.entries, entry{key: key, label: label, exec: app.Exec})
+					c.entries = append(c.entries, entry{key: key, label: strings.TrimSuffix(label, "GUI"), exec: app.Exec})
 				}
 			}
 		}

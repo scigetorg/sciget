@@ -63,7 +63,7 @@ func TestAboutLines(t *testing.T) {
 	fsl := container{tool: "fsl", version: "6.0.3", image: "fsl_6.0.3", buildDate: "20200905", catalog: "neuro",
 		categories: []string{"imaging", "registration"}, licences: []string{"FSL"},
 		dois: []string{"10.1016/x", "https://example.org/paper"}, mirrors: []string{"https://example.org/{file}"},
-		entries: []entry{{label: "fsleyesGUI", exec: "fsleyes"}}}
+		entries: []entry{{label: "fsleyes", exec: "fsleyes"}}}
 	bare := container{tool: "bare", version: "1", image: "bare_1", buildDate: "20200101", catalog: "lab"}
 	list := &commandList{Found: []string{"bet", "flirt"}, Help: "# FSL\n\tindented\x1b[31mred\x07\n"}
 	for _, tt := range []struct {

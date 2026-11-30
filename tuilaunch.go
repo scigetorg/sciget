@@ -65,7 +65,7 @@ func (m *model) launch(i int) tea.Cmd {
 	}
 	switch loc := m.location; {
 	case len(c.modules) > 0:
-		// Nothing to download: sciget shell says if the init is missing.
+		// Nothing to download: sciget shell or exec says if the init is missing.
 	case strings.HasPrefix(loc, notHere):
 		return m.requestPull(c)
 	case loc == checking || loc == "":
@@ -104,9 +104,9 @@ func (m *model) launch(i int) tea.Cmd {
 		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
 	}
 	e := c.entries[b.entry]
-	l.action = "Open " + strings.TrimSuffix(e.label, "GUI")
+	l.action = "Open " + e.label
 	l.argv = append([]string{m.s.self, "exec", "--catalog", c.catalog, "--", c.name()}, strings.Fields(e.exec)...)
-	l.detail = "Starting " + l.action[len("Open "):] + "…"
+	l.detail = "Starting " + e.label + "…"
 	m.launches = append([]launch{l}, m.launches...)
 	display := os.Getenv("DISPLAY")
 	switch {

@@ -20,7 +20,7 @@ var tuiContainers = []container{
 	{tool: "hidden", version: "1", hidden: true},
 	{tool: "itksnap", version: "4.4.0", categories: []string{"imaging", "segmentation"}, catalog: "neuro",
 		mirrors: []string{"https://example.org/{file}"},
-		entries: []entry{{key: "itksnapGUI-itksnap 4.4.0", label: "itksnapGUI", exec: "itksnap"}}},
+		entries: []entry{{key: "itksnapGUI-itksnap 4.4.0", label: "itksnap", exec: "itksnap"}}},
 }
 
 // testModel returns a TUI model of width by height cells showing
