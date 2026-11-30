@@ -173,6 +173,7 @@ type model struct {
 	queue                []int  // GUI launches waiting for the desktop
 	saveReported         bool
 
+	staged   []string   // containers staged for the next terminal's session, by name
 	asking   string     // the container whose pull question the buttons show
 	pulls    []*pullRun // running, oldest first
 	quitting bool       // Quit was confirmed; quit once the pulls have stopped

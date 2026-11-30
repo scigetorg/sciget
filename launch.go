@@ -135,6 +135,7 @@ type shellRun struct {
 	cmd   *exec.Cmd
 	name  string
 	check time.Duration
+	ready string // a file a session's shell creates once started, when set
 }
 
 func (r *shellRun) SetStdin(in io.Reader)   { r.cmd.Stdin = in }
@@ -147,6 +148,14 @@ func (r *shellRun) Run() error {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || time.Since(started) >= r.check {
 		return err
+	}
+	if r.ready != "" {
+		// A session that started has ended normally, however soon.
+		_, statErr := os.Stat(r.ready)
+		os.Remove(r.ready)
+		if statErr == nil {
+			return err
+		}
 	}
 	fmt.Fprintf(r.cmd.Stderr, "\nsciget: the terminal in %s stopped (exit code %d). Press Enter to return.",
 		r.name, exit.ExitCode())

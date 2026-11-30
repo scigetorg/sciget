@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,9 +22,10 @@ import (
 // selected container; while a question is asked, or the container is
 // downloading, they answer it or cancel.
 type button struct {
-	kind           string // "terminal", "gui", "install", "always", "yes", "no" or "cancel"
+	kind           string // "terminal", "container", "gui", "stage", "clear", "install", "always", "yes", "no" or "cancel"
 	label, caption string
 	col            color.Color
+	entry          int // a gui button's entry
 }
 
 // buttons returns the selected container's buttons.
@@ -49,15 +51,32 @@ func (m model) buttons() []button {
 	missing := strings.HasPrefix(m.location, notHere)
 	older := strings.Contains(m.location, "older build")
 	noModule := strings.HasPrefix(m.module, "none") || strings.Contains(m.module, "older build")
-	bs := []button{{kind: "terminal", label: "›_ Open a terminal", caption: "a shell here · type exit to return", col: m.th.term}}
-	for _, e := range c.entries {
+	others := m.stagedWithout(c)
+	terminal := button{kind: "terminal", label: "›_ Open a terminal", caption: "your shell with its commands · type exit to return", col: m.th.term}
+	if len(others) > 0 {
+		terminal.label += fmt.Sprintf(" (+%d)", len(others))
+		terminal.caption = "your shell with its commands and " + strings.Join(others, ", ")
+	}
+	bs := []button{terminal,
+		{kind: "container", label: "▣  Open container shell", caption: "a shell inside the container · type exit to return", col: m.th.term}}
+	for i, e := range c.entries {
 		bs = append(bs, button{kind: "gui", label: "►  Open " + strings.TrimSuffix(printable(e.label), "GUI"),
-			caption: "opens a window on the desktop", col: m.th.gui})
+			caption: "opens a window on the desktop", col: m.th.gui, entry: i})
 	}
 	if missing {
 		for i := range bs {
 			bs[i].col = m.th.muted.GetForeground()
 		}
+	}
+	switch {
+	case slices.Contains(m.staged, c.name()):
+		bs = append(bs, button{kind: "stage", label: "−  Remove from session", caption: "leave it out of the next terminal", col: m.th.muted.GetForeground()})
+	case strings.HasPrefix(m.location, onHere):
+		bs = append(bs, button{kind: "stage", label: "+  Add to session", caption: "open the next terminal with it too", col: m.th.accent.GetForeground()})
+	}
+	if len(m.staged) > 0 {
+		bs = append(bs, button{kind: "clear", label: fmt.Sprintf("×  Clear session (%d)", len(m.staged)),
+			caption: strings.Join(m.staged, ", "), col: m.th.muted.GetForeground()})
 	}
 	// Without mirrors, Install can only make a module for what is here.
 	if len(c.mirrors) > 0 && (missing || older) || noModule && strings.HasPrefix(m.location, onHere) && !older {
@@ -82,6 +101,16 @@ func (m *model) press(i int) tea.Cmd {
 		return m.startPull(c)
 	case "always", "yes", "no":
 		return m.answer(c, bs[i].kind)
+	case "stage":
+		if i := slices.Index(m.staged, c.name()); i >= 0 {
+			m.staged = slices.Delete(m.staged, i, i+1)
+		} else {
+			m.staged = append(m.staged, c.name())
+		}
+		return nil
+	case "clear":
+		m.staged = nil
+		return nil
 	case "cancel":
 		if p := m.pullOf(c.name()); p != nil {
 			p.cancel()
@@ -90,6 +119,18 @@ func (m *model) press(i int) tea.Cmd {
 		return nil
 	}
 	return m.launch(i)
+}
+
+// stagedWithout returns the staged containers other than c and other
+// versions of its tool, which c replaces in a session.
+func (m model) stagedWithout(c container) []string {
+	var others []string
+	for _, name := range m.staged {
+		if tool, _, _ := strings.Cut(name, "/"); tool != c.tool {
+			others = append(others, name)
+		}
+	}
+	return others
 }
 
 // pullRun is a pull in progress.

@@ -40,6 +40,11 @@ func exitCode(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
+	// A session's shell has spoken for itself.
+	var status exitStatus
+	if errors.As(err, &status) {
+		return int(status)
+	}
 
 	// A joined error has one failure per line; each gets the prefix. An
 	// error can quote text from outside sciget, so each line is cleaned.
@@ -93,7 +98,9 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newInstallCommand())
 	root.AddCommand(newDoctorCommand())
 	root.AddCommand(newApptainerVerbCommand("exec"))
-	root.AddCommand(newApptainerVerbCommand("shell"))
+	root.AddCommand(newShellCommand())
+	root.AddCommand(newAddCommand())
+	root.AddCommand(newSessionCommand())
 	root.AddCommand(newApptainerCommand())
 	root.AddCommand(newUICommand())
 	return root
@@ -163,6 +170,12 @@ func exactArgs(n int) cobra.PositionalArgs {
 		return nil
 	}
 }
+
+// exitStatus is the status of a shell sciget ran, passed on without a
+// message.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 // usageError marks an invocation mistake, which exits with status 2.
 type usageError struct{ msg string }

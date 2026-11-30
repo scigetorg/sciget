@@ -150,7 +150,10 @@ turns that off. An entry with neither is shown on every machine.
 | `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
 | `sciget exec <tool/version> <command> [args...]` | Run a command in a container, or with a module catalog entry's modules loaded |
-| `sciget shell <tool/version>` | Open a shell in a container, or with a module catalog entry's modules loaded |
+| `sciget shell [tool/version...]` | Open your shell with containers' commands, as a session (see Sessions); one module catalog entry opens bash with its modules loaded |
+| `sciget shell --container <tool/version>` | Open a shell inside a container |
+| `sciget add <tool/version>...` | Add containers' commands to the session you are in |
+| `sciget session [list\|add\|remove\|clear\|which]` | List or change the session's tools; `which <command>` says which tool provides it |
 | `sciget pull <tool/version>...` | Download containers into `container_dir`, `parallel_pulls` (3) at a time |
 | `sciget install <tool/version>...` | Download containers, then make a module for each, so `module load` works |
 | `sciget doctor` | Report problems, such as stopped downloads, and the commands that fix them |
@@ -184,6 +187,27 @@ containers: to remove one, delete its folder in `container_dir`.
 
 Keep `container_dir` separate from neurocommand's container folder: an
 image sciget puts there makes neurocommand skip setting it up.
+
+## Sessions
+
+`sciget shell fsl/6.0.7.8 ants/2.5.3` opens your own shell, with your
+startup files, prompt and host tools, and the containers' commands on PATH.
+Inside it, `sciget add afni/24.0` adds a tool, a new version of a loaded
+tool replaces it, and `sciget session remove fsl` removes one, in any order;
+`sciget session list`, `which` and `clear` do what they say. A container's
+settings (its `DEPLOY_ENV_*`, with the same exceptions as `install`) are
+set while it is loaded, and the earlier value comes back when it is
+removed, unless you changed it yourself. The prompt shows the newest tool
+(`SCIGET_DISABLE_PROMPT=1` hides it). Type `exit` to leave: everything is
+gone, though a job you started in the background keeps its commands until
+it ends.
+
+Sessions work in bash, zsh and sh (dash, ksh); with another shell sciget
+starts bash. They need no Lmod: `module load` works in a session as usual,
+but session tools are not in `module list`. sciget runs no code it builds
+into your shell: one fixed function reads the session's changes as data.
+`sciget shell --container fsl/6.0.7.8` opens a shell inside the container
+instead.
 
 ## Using modules
 

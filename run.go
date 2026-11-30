@@ -415,58 +415,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			catalogName, err := catalogFlag(cmd)
-			if err != nil {
-				return err
-			}
-			containers, err := readContainers(catalogName)
-			if err != nil {
-				return err
-			}
-			c, err := lookupContainer(containers, args[0], catalogName)
-			if err != nil {
-				return err
-			}
-			cfg, err := readConfig()
-			if err != nil {
-				return err
-			}
-			if len(c.modules) > 0 {
-				return runModule(cfg, cmd.OutOrStdout(), c, args[1:], dryRun)
-			}
-			loc, err := locate(cfg, c)
-			var missing notOnMachineError
-			// With no mirrors, pullOnRun only explains, so a dry run shows it too.
-			if errors.As(err, &missing) && (!dryRun || len(c.mirrors) == 0) {
-				stderr := cmd.ErrOrStderr()
-				loc, err = pullOnRun(cfg, c, os.Stdin, stderr, isTerminal(os.Stdin) && isTerminal(stderr))
-			}
-			if errors.As(err, &missing) {
-				missing.catalog = catalogName
-				return missing
-			}
-			if err != nil {
-				return err
-			}
-			settings, err := readLaunchSettings(cfg, verb, c)
-			if err != nil {
-				return err
-			}
-			path, err := exec.LookPath(settings.apptainer)
-			if err != nil {
-				return fmt.Errorf("apptainer not found: %q; install Apptainer or set apptainer_path", settings.apptainer)
-			}
-			argv, err := apptainerArgs(settings, verb, loc.path, args[1:])
-			if err != nil {
-				return err
-			}
-			if dryRun {
-				// The resolved path, so the printed line runs the same binary.
-				line := shellJoin(append([]string{path}, argv[1:]...))
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
-				return err
-			}
-			return runApptainer(path, argv, os.Environ())
+			return runContainerVerb(cmd, verb, args, dryRun)
 		},
 	}
 	if verb == "exec" {
@@ -483,6 +432,64 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 	addCatalogFlag(cmd)
 	cmd.Flags().SetInterspersed(false)
 	return cmd
+}
+
+// runContainerVerb runs verb (exec or shell) for args[0], a container or a
+// module entry, with the rest of args as the command; with dryRun it prints
+// the command line instead. cmd's --catalog picks the catalog.
+func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun bool) error {
+	catalogName, err := catalogFlag(cmd)
+	if err != nil {
+		return err
+	}
+	containers, err := readContainers(catalogName)
+	if err != nil {
+		return err
+	}
+	c, err := lookupContainer(containers, args[0], catalogName)
+	if err != nil {
+		return err
+	}
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	if len(c.modules) > 0 {
+		return runModule(cfg, cmd.OutOrStdout(), c, args[1:], dryRun)
+	}
+	loc, err := locate(cfg, c)
+	var missing notOnMachineError
+	// With no mirrors, pullOnRun only explains, so a dry run shows it too.
+	if errors.As(err, &missing) && (!dryRun || len(c.mirrors) == 0) {
+		stderr := cmd.ErrOrStderr()
+		loc, err = pullOnRun(cfg, c, os.Stdin, stderr, isTerminal(os.Stdin) && isTerminal(stderr))
+	}
+	if errors.As(err, &missing) {
+		missing.catalog = catalogName
+		return missing
+	}
+	if err != nil {
+		return err
+	}
+	settings, err := readLaunchSettings(cfg, verb, c)
+	if err != nil {
+		return err
+	}
+	path, err := exec.LookPath(settings.apptainer)
+	if err != nil {
+		return fmt.Errorf("apptainer not found: %q; install Apptainer or set apptainer_path", settings.apptainer)
+	}
+	argv, err := apptainerArgs(settings, verb, loc.path, args[1:])
+	if err != nil {
+		return err
+	}
+	if dryRun {
+		// The resolved path, so the printed line runs the same binary.
+		line := shellJoin(append([]string{path}, argv[1:]...))
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
+		return err
+	}
+	return runApptainer(path, argv, os.Environ())
 }
 
 // completeContainerNames suggests names only for the first argument.

@@ -212,6 +212,9 @@ func TestRun(t *testing.T) {
 		readOnly         bool              // write config with mode 0o400
 		env              map[string]string // set after the defaults
 		stored           []string          // paths created under the default container_dir
+		cached           map[string]string // files written under cache_dir
+		sessionStatus    int               // the status a session's shell returns
+		wantSession      []string          // the commands in a session's current folder, when set
 		wantExec         []string          // argv handed to Apptainer, when set; <store> and <cwd> stand for those paths
 		wantConfig       string            // the config file afterwards, when set
 		wantList         []catalog         // catalogs.json afterwards, when set
@@ -341,11 +344,41 @@ func TestRun(t *testing.T) {
 			catalogs: neuroimaging, wantCode: 2, wantStderrHas: "accepts 1 arg(s), received 2"},
 
 		{name: "exec in help", args: []string{"--help"}, wantStdoutHas: "  exec        Run a command in a container, or with modules loaded\n"},
-		{name: "shell in help", args: []string{"--help"}, wantStdoutHas: "  shell       Open a shell in a container, or with modules loaded\n"},
+		{name: "shell in help", args: []string{"--help"}, wantStdoutHas: "  shell       Open a shell with containers' commands, or inside a container\n"},
 		{name: "exec", args: []string{"exec", "fsl/6.0.3", "bet", "--help"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			wantExec: []string{"/bin/sh", "--silent", "exec", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored, "bet", "--help"}},
-		{name: "shell", args: []string{"shell", "fsl/6.0.3"},
+		{name: "shell opens a session", args: []string{"shell", "fsl/6.0.3"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, stored: []string{fslStored},
+			cached:        map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt", "sciget"], "env": ["FSLDIR=BASEPATH/opt/fsl", "PS1=x"]}`},
+			wantSession:   []string{"bet", "flirt"},
+			wantStderrHas: "sciget session: fsl/6.0.3. Add more: sciget add <tool/version>. Type exit to return.\n"},
+		{name: "a session's status passes through silently", args: []string{"shell", "fsl/6.0.3"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, stored: []string{fslStored}, sessionStatus: 7, wantCode: 7,
+			cached:        map[string]string{"commands/neuroimaging/fsl/6.0.3/20200905.json": `{"found": ["bet", "flirt", "sciget"], "env": ["FSLDIR=BASEPATH/opt/fsl", "PS1=x"]}`},
+			wantStderrHas: "sciget session: fsl/6.0.3."},
+		{name: "a session with no tools", args: []string{"shell"}, env: map[string]string{"SHELL": "/bin/sh"},
+			catalogs: neuroimaging, wantSession: []string{},
+			wantStderr: "sciget session: no tools yet. Add more: sciget add <tool/version>. Type exit to return.\n"},
+		{name: "session list outside a session", args: []string{"session"},
+			wantStdout: "Not in a sciget session. Start one with: sciget shell <tool/version>...\n"},
+		{name: "add outside a session", args: []string{"add", "fsl/6.0.3"}, wantCode: 1,
+			wantStderr: "sciget: not in a sciget session; start one with: sciget shell <tool/version>...\n"},
+		{name: "session remove outside a session", args: []string{"session", "remove", "fsl"}, wantCode: 1,
+			wantStderr: "sciget: not in a sciget session; start one with: sciget shell <tool/version>...\n"},
+		{name: "an ended session", args: []string{"session", "clear"}, env: map[string]string{"SCIGET_SESSION": "/tmp/nowhere"}, wantCode: 1,
+			wantStderr: "sciget: this sciget session has ended; start a new one with: sciget shell <tool/version>...\n"},
+		{name: "shell --dry-run needs --container", args: []string{"shell", "--dry-run", "fsl/6.0.3"}, catalogs: neuroimaging, wantCode: 2,
+			wantStderr: "sciget: --dry-run needs --container, or one module catalog entry" + usageHint},
+		{name: "shell --container takes one name", args: []string{"shell", "--container", "fsl/6.0.3", "afni/1"}, wantCode: 2,
+			wantStderr: "sciget: --container accepts 1 arg(s), received 2" + usageHint},
+		{name: "a session holds no module entry", args: []string{"shell", "fsl/6.0.3", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: fslCatalog}, {name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}},
+			wantCode: 1, wantStderrHas: "gromacs/2025.2 in catalog eessi is a module, which a session cannot hold; load it with: source "},
+		{name: "shell --container refuses a module entry", args: []string{"shell", "--container", "gromacs/2025.2"},
+			catalogs: []testCatalog{{name: "eessi", apps: moduleApps, init: physicalCwd + "/main_test.go"}}, wantCode: 1,
+			wantStderr: "sciget: gromacs/2025.2 in catalog eessi is a module, not a container; open it with: sciget shell --catalog eessi gromacs/2025.2\n"},
+		{name: "shell --container", args: []string{"shell", "--container", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			wantExec: []string{"/bin/sh", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "<store>/" + fslStored}},
 		{name: "exec --catalog runs a shadowed copy", args: []string{"exec", "--dry-run", "--catalog", "neuroimaging", "fsl/6.0.3", "bet"},
@@ -980,7 +1013,7 @@ func TestRun(t *testing.T) {
 			listFile := filepath.Join(filepath.Dir(configFile), "catalogs.json")
 			t.Setenv("SCIGET_CONFIG", configFile)
 			// The placeholders read these; rows set them through env.
-			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR"} {
+			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "SCIGET_SESSION"} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tt.env {
@@ -992,12 +1025,43 @@ func TestRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			for name, body := range tt.cached {
+				path := filepath.Join(cacheDir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var execArgs []string
 			runApptainer = func(path string, args, env []string) error {
 				execArgs = args
 				return nil
 			}
 			defer func() { runApptainer = execApptainer }()
+			var session []string
+			runSession = func(path string, argv, env []string, lock *os.File) error {
+				dir := ""
+				for _, kv := range env {
+					if v, ok := strings.CutPrefix(kv, "SCIGET_SESSION="); ok {
+						dir = v
+					}
+				}
+				entries, err := os.ReadDir(filepath.Join(dir, "current"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				session = []string{}
+				for _, e := range entries {
+					session = append(session, e.Name())
+				}
+				if tt.sessionStatus != 0 {
+					return exitStatus(tt.sessionStatus)
+				}
+				return nil
+			}
+			defer func() { runSession = runSessionShell }()
 
 			base := ""
 			var requests []string
@@ -1109,6 +1173,9 @@ func TestRun(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := run(tt.args, &stdout, &stderr)
+			if tt.wantSession != nil && !slices.Equal(session, tt.wantSession) {
+				t.Errorf("session commands = %q, want %q", session, tt.wantSession)
+			}
 			paths := strings.NewReplacer("<store>", store, "<cwd>", physicalCwd)
 			if tt.wantExec != nil {
 				want := slices.Clone(tt.wantExec)

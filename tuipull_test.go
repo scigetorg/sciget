@@ -30,8 +30,8 @@ func TestTUIPull(t *testing.T) {
 			{location: onHere + " (downloaded)", module: "none · Install makes one", want: "install"},
 			{location: onHere + " (an older build)", module: "module load itksnap/4.4.0", want: "install"},
 			{location: onHere + " (downloaded)", module: "module load itksnap/4.4.0 (from an older build · Install updates it)", want: "install"},
-			{location: onHere + " (downloaded)", module: "module load itksnap/4.4.0", want: "gui"},
-			{location: onHere + " (neuro share)", module: "the neuro share's own modules", want: "gui"},
+			{location: onHere + " (downloaded)", module: "module load itksnap/4.4.0", want: "stage"},
+			{location: onHere + " (neuro share)", module: "the neuro share's own modules", want: "stage"},
 		} {
 			m := pullModel(t)
 			m.location, m.module = tt.location, tt.module
@@ -53,7 +53,7 @@ func TestTUIPull(t *testing.T) {
 		}
 		for _, tt := range []struct{ location, module, want string }{
 			{location: notHere, want: "gui"},
-			{location: onHere + " (an older build)", module: "module load itksnap/4.4.0", want: "gui"},
+			{location: onHere + " (an older build)", module: "module load itksnap/4.4.0", want: "stage"},
 			{location: onHere + " (downloaded)", module: "none · Install makes one", want: "install"},
 			{location: "couldn't check: permission denied", module: "none · Install makes one", want: "gui"},
 		} {

@@ -63,14 +63,14 @@ func TestLaunch(t *testing.T) {
 		t.Setenv("DISPLAY", "")
 		m := launchModel(t)
 		m.s.displayStart = []string{"start-desktop"}
-		if cmd := m.launch(1); cmd != nil || m.launches[0].state != "failed" || m.launches[0].detail != "No display is set" {
+		if cmd := m.launch(2); cmd != nil || m.launches[0].state != "failed" || m.launches[0].detail != "No display is set" {
 			t.Errorf("command %v, launch %+v", cmd != nil, m.launches[0])
 		}
 	})
 	t.Run("an app launch names its catalog", func(t *testing.T) {
 		t.Setenv("DISPLAY", ":0")
 		m := launchModel(t)
-		m.launch(1)
+		m.launch(2)
 		want := []string{"/sciget", "exec", "--catalog", "neuro", "--", "itksnap/4.4.0", "itksnap"}
 		if !slices.Equal(m.launches[0].argv, want) {
 			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
@@ -82,6 +82,21 @@ func TestLaunch(t *testing.T) {
 			t.Errorf("command %v, launch %+v", cmd != nil, m.launches[0])
 		}
 		if want := []string{"/sciget", "shell", "--catalog", "neuro", "--", "itksnap/4.4.0"}; !slices.Equal(m.launches[0].argv, want) {
+			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
+		}
+	})
+	t.Run("the container shell", func(t *testing.T) {
+		m := launchModel(t)
+		m.launch(1)
+		if want := []string{"/sciget", "shell", "--container", "--catalog", "neuro", "--", "itksnap/4.4.0"}; !slices.Equal(m.launches[0].argv, want) {
+			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
+		}
+	})
+	t.Run("the terminal opens a session with the staged containers, another version replaced", func(t *testing.T) {
+		m := launchModel(t)
+		m.staged = []string{"fsl/6.0.7", "itksnap/4.3.0"}
+		m.launch(0)
+		if want := []string{"/sciget", "shell", "--", "fsl/6.0.7", "itksnap/4.4.0"}; !slices.Equal(m.launches[0].argv, want) {
 			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
 		}
 	})
@@ -100,11 +115,11 @@ func TestSettleDesktop(t *testing.T) {
 
 		// The display does not answer: the first launch starts the desktop,
 		// the second queues behind it.
-		m.handle(m.launch(1)())
+		m.handle(m.launch(2)())
 		if !m.desktopBusy || m.launches[0].detail != "Starting the desktop…" {
 			t.Fatalf("desktop busy %v, launch %+v", m.desktopBusy, m.launches[0])
 		}
-		if cmd := m.launch(1); cmd != nil || !slices.Equal(m.queue, []int{1, 2}) {
+		if cmd := m.launch(2); cmd != nil || !slices.Equal(m.queue, []int{1, 2}) {
 			t.Fatalf("second launch: command %v, queue %v", cmd != nil, m.queue)
 		}
 

@@ -79,14 +79,34 @@ func (m *model) launch(i int) tea.Cmd {
 	m.nextID++
 	m.notice = nil
 	l := launch{id: m.nextID, name: c.name(), state: "starting", at: time.Now()}
-	if i == 0 {
-		l.action, l.detail = "Terminal", "Starting a shell in "+c.name()+"…"
-		l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
+	b := m.buttons()[i]
+	if b.kind == "terminal" || b.kind == "container" {
+		run := &shellRun{name: c.name(), check: m.s.launchCheck}
+		switch others := m.stagedWithout(c); {
+		case b.kind == "container":
+			l.action, l.detail = "Container shell", "Starting a shell in "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--container", "--catalog", c.catalog, "--", c.name()}
+		case len(c.modules) > 0:
+			l.action, l.detail = "Terminal", "Starting a shell with "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
+		case len(others) > 0:
+			// The TUI lists only the winning copy of a name, so names suffice.
+			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+" and "+strings.Join(others, ", ")+"…"
+			l.argv = append(append([]string{m.s.self, "shell", "--"}, others...), c.name())
+			run.ready = filepath.Join(os.TempDir(), fmt.Sprintf("sciget-ready-%d-%d", os.Getpid(), l.id))
+		default:
+			l.action, l.detail = "Terminal", "Starting a session with "+c.name()+"…"
+			l.argv = []string{m.s.self, "shell", "--catalog", c.catalog, "--", c.name()}
+			run.ready = filepath.Join(os.TempDir(), fmt.Sprintf("sciget-ready-%d-%d", os.Getpid(), l.id))
+		}
+		run.cmd = exec.Command(l.argv[0], l.argv[1:]...)
+		if run.ready != "" {
+			run.cmd.Env = append(os.Environ(), "SCIGET_SHELL_READY="+run.ready)
+		}
 		m.launches = append([]launch{l}, m.launches...)
-		run := &shellRun{cmd: exec.Command(l.argv[0], l.argv[1:]...), name: c.name(), check: m.s.launchCheck}
 		return tea.Exec(run, func(err error) tea.Msg { return shellMsg{l.id, err} })
 	}
-	e := c.entries[i-1]
+	e := c.entries[b.entry]
 	l.action = "Open " + strings.TrimSuffix(e.label, "GUI")
 	l.argv = append([]string{m.s.self, "exec", "--catalog", c.catalog, "--", c.name()}, strings.Fields(e.exec)...)
 	l.detail = "Starting " + l.action[len("Open "):] + "…"
