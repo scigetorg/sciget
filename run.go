@@ -525,14 +525,30 @@ func promptToken(s string) string {
 }
 
 // setsPrompt reports whether the caller's environment or argv, an
-// Apptainer command line, already sets the container's PS1.
+// Apptainer command line, already sets the container's PS1: through
+// APPTAINERENV_PS1 or SINGULARITYENV_PS1, an --env value, or an env file.
 func setsPrompt(argv []string) bool {
-	if os.Getenv("APPTAINERENV_PS1") != "" || os.Getenv("SINGULARITYENV_PS1") != "" {
-		return true
+	for _, name := range []string{"APPTAINERENV_PS1", "SINGULARITYENV_PS1"} {
+		if _, ok := os.LookupEnv(name); ok {
+			return true
+		}
 	}
-	return slices.ContainsFunc(argv, func(arg string) bool {
-		return strings.HasPrefix(arg, "PS1=") || strings.HasPrefix(arg, "--env=PS1=") || strings.Contains(arg, ",PS1=")
-	})
+	for i, arg := range argv {
+		value, isFile := "", false
+		switch {
+		case (arg == "--env" || arg == "-e") && i+1 < len(argv):
+			value = argv[i+1]
+		case strings.HasPrefix(arg, "--env="):
+			value = strings.TrimPrefix(arg, "--env=")
+		case arg == "--env-file" || strings.HasPrefix(arg, "--env-file="):
+			isFile = true
+		}
+		// An env file can set anything; leave the prompt to it.
+		if isFile || strings.HasPrefix(value, "PS1=") || strings.Contains(value, ",PS1=") {
+			return true
+		}
+	}
+	return false
 }
 
 // shellBanner is the line a container shell prints first: the container,

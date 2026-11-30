@@ -421,6 +421,18 @@ func TestRun(t *testing.T) {
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
 			env:        map[string]string{"SINGULARITYENV_PS1": "mine> "},
 			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to an empty APPTAINERENV_PS1", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
+			env:        map[string]string{"APPTAINERENV_PS1": ""},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> <store>/" + fslStored + "\n"},
+		{name: "the prompt gives way to an env file", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env-file", "my.env"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env-file my.env <store>/" + fslStored + "\n"},
+		{name: "PS1 in a bind path keeps the prompt", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--bind", "/a,PS1=b"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --bind /a,PS1=b " + fslPrompt + "<store>/" + fslStored + "\n"},
 		{name: "the prompt gives way to configured arguments", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env", "PS1=mine"]}`,
 			stored:     []string{fslStored},
@@ -1070,6 +1082,11 @@ func TestRun(t *testing.T) {
 			// The placeholders read these; rows set them through env.
 			for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "SCIGET_SESSION"} {
 				t.Setenv(k, "")
+			}
+			// Set, even empty, these give the prompt to the caller.
+			for _, k := range []string{"APPTAINERENV_PS1", "SINGULARITYENV_PS1"} {
+				t.Setenv(k, "")
+				os.Unsetenv(k)
 			}
 			for k, v := range tt.env {
 				t.Setenv(k, v)

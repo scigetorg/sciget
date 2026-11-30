@@ -270,7 +270,11 @@ func TestLocate(t *testing.T) {
 			if place == "" {
 				place = "store"
 			}
-			if got.path != wantPath || place != tt.wantPlace || got.older != tt.olderOnly {
+			wantDate := ""
+			if tt.olderOnly {
+				wantDate = "20190101"
+			}
+			if got.path != wantPath || place != tt.wantPlace || got.older != tt.olderOnly || got.buildDate != wantDate {
 				t.Errorf("location = %+v, want %s from %s", got, wantPath, tt.wantPlace)
 			}
 		})
