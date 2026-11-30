@@ -90,8 +90,7 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 		return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 	}
 	for _, name := range names {
-		script := "#!/bin/sh\nexec " + shellJoin([]string{sciget, "apptainer", "exec", "--catalog", c.catalog, "--", c.name(), name}) + ` "$@"` + "\n"
-		if err := os.WriteFile(filepath.Join(wrapperDir, name), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(wrapperDir, name), []byte(wrapperScript(sciget, c, name)), 0o755); err != nil {
 			return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 		}
 	}
@@ -102,19 +101,10 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 	fmt.Fprintf(&b, "whatis(%s)\n", luaString("Container: "+c.fileName()))
 	fmt.Fprintf(&b, "whatis(%s)\n", luaString("Commands: "+strings.Join(names, " ")))
 	fmt.Fprintf(&b, "prepend_path(\"PATH\", %s)\n", luaString(wrapperDir))
-	for _, setting := range list.Env {
+	settings, skippedSettings := hostSettings(list)
+	info.skipped = append(info.skipped, skippedSettings...)
+	for _, setting := range settings {
 		name, value, _ := strings.Cut(setting, "=")
-		if checkEnvName(name) != nil {
-			info.skipped = append(info.skipped, fmt.Sprintf("setting %q: not a variable name", printable(name)))
-			continue
-		}
-		if reservedEnvName(name) {
-			info.skipped = append(info.skipped, fmt.Sprintf("setting %q: reserved on the host", printable(name)))
-			continue
-		}
-		// BASEPATH stands for the container's root, so without it the value
-		// is the path inside the container, which its commands see.
-		value = strings.ReplaceAll(value, "BASEPATH", "")
 		fmt.Fprintf(&b, "setenv(%s, %s)\n", luaString(name), luaString(value))
 	}
 
@@ -122,6 +112,31 @@ func writeModule(cfg config, c container, list commandList) (moduleInfo, error) 
 		return moduleInfo{}, fmt.Errorf("writing the module for %s: %w", c.name(), err)
 	}
 	return info, nil
+}
+
+// wrapperScript returns the script that runs command in c through sciget,
+// the binary at sciget.
+func wrapperScript(sciget string, c container, command string) string {
+	return "#!/bin/sh\nexec " + shellJoin([]string{sciget, "apptainer", "exec", "--catalog", c.catalog, "--", c.name(), command}) + ` "$@"` + "\n"
+}
+
+// hostSettings returns the list's settings that may be set on the host, as
+// NAME=value with BASEPATH removed, and the others, each described.
+func hostSettings(list commandList) (settings, skipped []string) {
+	for _, setting := range list.Env {
+		name, value, _ := strings.Cut(setting, "=")
+		switch {
+		case checkEnvName(name) != nil:
+			skipped = append(skipped, fmt.Sprintf("setting %q: not a variable name", printable(name)))
+		case reservedEnvName(name):
+			skipped = append(skipped, fmt.Sprintf("setting %q: reserved on the host", printable(name)))
+		default:
+			// BASEPATH stands for the container's root, so without it the
+			// value is the path inside the container, which its commands see.
+			settings = append(settings, name+"="+strings.ReplaceAll(value, "BASEPATH", ""))
+		}
+	}
+	return settings, skipped
 }
 
 // reservedEnvName reports whether name, in any case, is a host variable
@@ -139,6 +154,8 @@ func reservedEnvName(name string) bool {
 // reservedEnvNames, reservedEnvPrefixes and reservedEnvSuffixes are the
 // names reservedEnvName refuses, in capitals. Every name ending in PATH is
 // a search path, so the suffix covers PATH, MANPATH, MODULEPATH and the like.
+// Shells evaluate some special variables' values as code (RANDOM, SECONDS)
+// and run zsh's *_functions hook arrays.
 var (
 	reservedEnvNames = []string{
 		"ENV", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "IFS", "PWD", "OLDPWD", "SHLVL",
@@ -149,13 +166,15 @@ var (
 		"HOSTALIASES", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GNUPGHOME", "MAKEFLAGS",
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 		"TMPDIR", "TMP", "TEMP", "TEMPDIR", "DISPLAY", "XAUTHORITY",
+		"RANDOM", "SRANDOM", "SECONDS", "LINENO", "OPTIND", "OPTARG", "HISTCMD", "COLUMNS", "LINES",
+		"MAILCHECK", "PPID", "UID", "EUID", "SHELLOPTS", "POSIXLY_CORRECT",
 	}
 	reservedEnvPrefixes = []string{
 		"LD_", "DYLD_", "LMOD_", "SCIGET_", "__SCIGET_", "_SCIGET", "APPTAINER", "SINGULARITY",
-		"BASH_", "ZDOT", "GIT_", "SSH_", "LESS", "PYTHON", "PERL", "RUBY", "NODE_", "JAVA_", "_JAVA_",
+		"BASH", "ZSH_", "ZDOT", "GIT_", "SSH_", "LESS", "PYTHON", "PERL", "RUBY", "NODE_", "JAVA_", "_JAVA_",
 		"XDG_", "PIP_", "NPM_CONFIG_",
 	}
-	reservedEnvSuffixes = []string{"PATH", "_OPTIONS", "_PRELOAD", "_ASKPASS", "_EDITOR", "_PAGER"}
+	reservedEnvSuffixes = []string{"PATH", "_OPTIONS", "_PRELOAD", "_ASKPASS", "_EDITOR", "_PAGER", "_FUNCTIONS"}
 )
 
 // modulePaths returns c's modulefile and its build's wrapper folder in
