@@ -95,23 +95,25 @@ Its apps list is a JSON array. Each entry names the modules to load, the
 stack's own module first:
 
 ```json
-[{"name": "gromacs", "version": "2025.2", "description": "Molecular dynamics",
-  "categories": ["chemistry"], "modules": ["EESSI/2025.06", "GROMACS/2025.2-foss-2025a"]}]
+[{"name": "gromacs", "version": "2026.2", "description": "Molecular dynamics",
+  "categories": ["molecular biology"], "modules": ["EESSI/2025.06", "GROMACS/2026.2-foss-2025b"]}]
 ```
 
-To try it on a machine with EESSI mounted, save the two files above as
-`catalog.json` and `apps.json` in one folder, then, from that folder:
+apps-catalog publishes one module catalog per EESSI stack. On a machine with
+EESSI mounted:
 
 ```sh
-sciget catalog add --append eessi-2025.06 ./catalog.json
+sciget catalog add --append eessi-2025.06 https://apps-catalog.scigetorg.workers.dev/eessi/2025.06/catalog.json
 sciget refresh
-sciget exec --catalog eessi-2025.06 gromacs/2025.2 gmx --version
+sciget find --catalog eessi-2025.06 gromacs
+sciget exec --catalog eessi-2025.06 gromacs/2026.2 gmx --version
 ```
 
-When two catalogs list the same name, the first in order provides it,
-container or module, for every command and launcher; `--catalog` picks
-another. `--append` puts the stack after your container catalogs, so a
-container keeps its name when the stack also lists it. A description is
+When two catalogs list the same name, the first in order with a build
+for this machine provides it, container or module, for every command and
+launcher (when none has, the first in order); `--catalog` picks another.
+`--append` puts the stack after your container catalogs, so a container
+keeps its name when the stack also lists it. A description is
 shown on one line.
 
 `sciget exec` sources `init` in bash, purges any loaded modules, loads the
@@ -131,17 +133,19 @@ not through a domains file, and have no share (`--dir`).
 
 A build for another CPU is hidden from `find`, completion and the
 interface (`find --all` shows it). An entry's `architecture` field says
-which CPU it is for (`x86_64`, `amd64`, `x64`, `aarch64` or `arm64`).
-Without one, sciget reads an arch word set off by anything but a letter or
-digit in the tool, entry or image name, such as `ants_arm64`; `sciget config set
-arch_from_names false` turns that off. An entry with neither is shown on every machine.
+which CPU it is for (`x86_64`, `amd64`, `x64`, `x86-64`, `aarch64` or
+`arm64`; `any`, `all` or `noarch` for every machine); any other value hides
+it. Without one, sciget reads arch words set off by anything but a letter
+or digit in the tool, entry or image name, such as `ants_arm64`, and shows
+the entry on each machine named; `sciget config set arch_from_names false`
+turns that off. An entry with neither is shown on every machine.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `sciget` or `sciget ui` | Browse and launch containers in a full-screen interface |
-| `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name wins |
+| `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name for this machine wins |
 | `sciget refresh` | Download the latest catalogs in use |
 | `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
