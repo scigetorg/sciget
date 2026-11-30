@@ -339,15 +339,18 @@ func TestReadContainers(t *testing.T) {
 		wantIs       error
 		wantName     string // the catalogError's name
 		missing      bool   // a notDownloadedError
+		incomplete   bool   // neuro's folder has the incomplete marker
 		wantErr      string
 		want         int
 		wantShadowed int
 	}{
-		{name: "no catalogs", wantIs: errNoCatalogs},
+		{name: "no catalogs and no cache folder", wantIs: errNoCatalogs},
 		{name: "none in use", catalogs: []catalog{{Name: "neuro", URL: exampleURL("neuro")}}, wantIs: errNoneInUse},
 		{name: "not downloaded", catalogs: use, wantName: "neuro", missing: true},
 		{name: "broken", catalogs: use, apps: map[string]string{"neuro": "{"}, wantName: "neuro"},
 		{name: "read", catalogs: use, apps: map[string]string{"neuro": fsl}, want: 1},
+		{name: "a refresh left incomplete", catalogs: use, apps: map[string]string{"neuro": fsl}, incomplete: true,
+			wantErr: `catalog "neuro" was not fully refreshed; run: sciget refresh`},
 		{name: "a name another catalog has is shadowed", catalogs: two, apps: map[string]string{"neuro": fsl, "extra": fsl},
 			want: 2, wantShadowed: 1},
 		{name: "--catalog reads that catalog alone, nothing shadowed", catalogs: two,
@@ -389,6 +392,11 @@ func TestReadContainers(t *testing.T) {
 				}
 				if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(apps), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				if tt.incomplete {
+					if err := os.WriteFile(filepath.Join(dir, "incomplete"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			got, err := readContainers(tt.catalogName)

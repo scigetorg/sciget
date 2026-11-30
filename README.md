@@ -146,7 +146,7 @@ turns that off. An entry with neither is shown on every machine.
 |---|---|
 | `sciget` or `sciget ui` | Browse and launch containers in a full-screen interface |
 | `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name for this machine wins |
-| `sciget refresh` | Download the latest catalogs in use |
+| `sciget refresh` | Download the latest catalogs in use; other sciget commands wait while it writes, and a catalog it could not finish writing is refused ("not fully refreshed") until the next refresh |
 | `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
 | `sciget exec <tool/version> <command> [args...]` | Run a command in a container, or with a module catalog entry's modules loaded |

@@ -18,7 +18,7 @@ const sessionsSupported = true
 // lockShared takes a shared lock on f, which the session's shell and its
 // jobs inherit, so the folder stays while any of them runs.
 func lockShared(f *os.File) error {
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
+	return flock(f, syscall.LOCK_SH)
 }
 
 // lockEdit waits for the exclusive lock at path and returns its release.
@@ -27,7 +27,7 @@ func lockEdit(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := flock(f, syscall.LOCK_EX); err != nil {
 		f.Close()
 		return nil, err
 	}
