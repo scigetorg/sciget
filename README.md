@@ -99,6 +99,17 @@ stack's own module first:
   "categories": ["molecular biology"], "modules": ["EESSI/2025.06", "GROMACS/2026.2-foss-2025b"]}]
 ```
 
+An entry may list graphical programs in `launchers`, each a label and a
+command (one string, split on spaces), as a container catalog's GUI entries:
+
+```json
+"launchers": [{"label": "GNU Octave", "exec": "octave --gui"}]
+```
+
+The TUI shows a button for each, which runs `sciget exec` with its command,
+and find marks the entry GUI. The command's first word is a program name,
+not a path or an option.
+
 apps-catalog publishes one module catalog per EESSI stack. On a machine with
 EESSI mounted:
 

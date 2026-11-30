@@ -261,7 +261,7 @@ func (m model) aboutLines(width int) []overlayLine {
 	field("DOI", strings.Join(dois, ", "))
 	var guis []string
 	for _, e := range c.entries {
-		guis = append(guis, strings.TrimSuffix(e.label, "GUI"))
+		guis = append(guis, e.label)
 	}
 	field("GUI apps", strings.Join(guis, ", "))
 	field("Location", m.location)

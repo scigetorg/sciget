@@ -52,6 +52,40 @@ func TestParseModuleCatalog(t *testing.T) {
 		{name: "gpu true", json: `[{"name": "a", "version": "1", "gpu": true, "modules": ["A/1"]}]`, wantErr: "has a gpu other than"},
 		{name: "a control character", json: `[{"name": "a", "version": "1", "description": "\u001b[2J", "modules": ["A/1"]}]`,
 			wantErr: "has a control character"},
+		{name: "launchers in catalog order, spaces in exec collapsed", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "Octave", "exec": " octave   --gui "}, {"label": "An Editor", "exec": "ed", "icon": "x"}]}]`,
+			want: []string{"a/1 [A/1] gui=Octave:octave --gui,An Editor:ed"}},
+		{name: "launchers null", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": null}]`,
+			wantErr: `module entry "a/1": launchers must be a non-empty array`},
+		{name: "launchers empty", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": []}]`,
+			wantErr: "launchers must be a non-empty array"},
+		{name: "launchers an object", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": {"label": "A", "exec": "a"}}]`,
+			wantErr: "launchers must be a non-empty array"},
+		{name: "a null launcher", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [null]}]`,
+			wantErr: `launcher label "" is empty`},
+		{name: "a blank label", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": " ", "exec": "a"}]}]`,
+			wantErr: "is empty, has spaces at an end"},
+		{name: "a label with a space at an end", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A ", "exec": "a"}]}]`,
+			wantErr: "is empty, has spaces at an end"},
+		{name: "a label with a format character", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A\u200e", "exec": "a"}]}]`,
+			wantErr: "has a control character"},
+		{name: "a repeated label", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "a"}, {"label": "A", "exec": "b"}]}]`,
+			wantErr: `launcher "A" is listed twice`},
+		{name: "no exec", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A"}]}]`,
+			wantErr: `launcher "A" needs an exec that starts with a program name`},
+		{name: "an exec that is a path", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "/tmp/x"}]}]`,
+			wantErr: "not a path or an option"},
+		{name: "an exec that is an option", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "-x"}]}]`,
+			wantErr: "not a path or an option"},
+		{name: "an exec of a dot", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "."}]}]`,
+			wantErr: "not a path or an option"},
+		{name: "an exec with a newline", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "a\n--gui"}]}]`,
+			wantErr: `launcher "A" has a control character in its exec`},
+		{name: "an exec of dots", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": ".."}]}]`,
+			wantErr: "not a path or an option"},
+		{name: "an exec with a shell character", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "sh -c $(id)"}]}]`,
+			wantErr: `launcher "A" has an exec argument longer than 128 characters or with a character outside`},
+		{name: "an exec argument with a path", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "launchers": [{"label": "A", "exec": "a --file=/data/x.txt"}]}]`,
+			want: []string{"a/1 [A/1] gui=A:a --file=/data/x.txt"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cs, err := parseModuleCatalog([]byte(tt.json))
@@ -69,6 +103,16 @@ func TestParseModuleCatalog(t *testing.T) {
 				line := strings.TrimSpace(c.name() + " [" + strings.Join(c.modules, " ") + "] " + c.description)
 				if c.gpu != "" {
 					line += " gpu=" + c.gpu
+				}
+				var guis []string
+				for _, e := range c.entries {
+					guis = append(guis, e.label+":"+e.exec)
+				}
+				if c.graphical != (len(guis) > 0) {
+					t.Errorf("%s: graphical = %v with %d launchers", c.name(), c.graphical, len(guis))
+				}
+				if len(guis) > 0 {
+					line += " gui=" + strings.Join(guis, ",")
 				}
 				got = append(got, line)
 			}

@@ -33,7 +33,7 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 		name: c.name(), catalog: c.catalog,
 		build:      fmt.Sprintf("%s (%s)", c.buildDate, c.fileName()),
 		categories: strings.Join(c.categories, ", "),
-		licence:    strings.Join(c.licences, ", "), doi: strings.Join(c.dois, ", "), gui: "no",
+		licence:    strings.Join(c.licences, ", "), doi: strings.Join(c.dois, ", "),
 	}
 	var shadowed []string
 	for _, other := range containers {
@@ -60,6 +60,7 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 	if info.doi == "" {
 		info.doi = "(none)"
 	}
+	info.gui = "no"
 	if c.graphical {
 		info.gui = "yes"
 	}
@@ -96,6 +97,11 @@ func moduleEntryInfo(cfg config, info containerInfo, c container) containerInfo 
 			info.gpu += ", none found on this machine"
 		}
 	}
+	var guis []string
+	for _, e := range c.entries {
+		guis = append(guis, e.label+" ("+e.exec+")")
+	}
+	info.gui = strings.Join(guis, ", ")
 	info.init = c.init
 	if problem := initProblem(cfg, c.init); problem != "" {
 		info.init += " (" + problem + ")"
@@ -122,10 +128,10 @@ func newInfoCommand() *cobra.Command {
 			}
 			if info.module {
 				rows := [][2]string{{"Name:", info.name}, {"Catalog:", info.catalog}, {"Description:", info.description},
-					{"Categories:", info.categories}, {"Modules:", info.modules}, {"GPU:", info.gpu}, {"Init:", info.init},
+					{"Categories:", info.categories}, {"Modules:", info.modules}, {"GPU:", info.gpu}, {"GUI:", info.gui}, {"Init:", info.init},
 					{"Load:", info.load}, {"Run:", info.run}}
 				for _, r := range rows {
-					if r[0] == "GPU:" && r[1] == "" {
+					if r[1] == "" { // GPU and GUI, when not set
 						continue
 					}
 					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%-13s%s\n", r[0], r[1]); err != nil {

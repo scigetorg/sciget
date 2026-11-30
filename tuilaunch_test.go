@@ -72,8 +72,23 @@ func TestLaunch(t *testing.T) {
 		m := launchModel(t)
 		m.launch(2)
 		want := []string{"/sciget", "exec", "--catalog", "neuro", "--", "itksnap/4.4.0", "itksnap"}
-		if !slices.Equal(m.launches[0].argv, want) {
+		if !slices.Equal(m.launches[0].argv, want) || m.launches[0].action != "Open itksnap" {
 			t.Errorf("argv = %q, want %q", m.launches[0].argv, want)
+		}
+	})
+	t.Run("a module entry's launcher is a button that runs exec", func(t *testing.T) {
+		t.Setenv("DISPLAY", ":0")
+		octave := container{tool: "octave", version: "11.1.0", catalog: "eessi", modules: []string{"EESSI/2025.06"},
+			entries: []entry{{label: "Octave CLI", exec: "octave"}, {label: "Octave GUI", exec: "octave --gui"}}, graphical: true}
+		m := testModel(t, 160, 45, []container{octave})
+		m.selectName("octave", "11.1.0")
+		if kinds := buttonKinds(m); !slices.Equal(kinds, []string{"terminal", "gui", "gui"}) || m.buttons()[2].label != "►  Open Octave GUI" {
+			t.Fatalf("buttons %v, %q", kinds, m.buttons()[2].label)
+		}
+		m.launch(2)
+		want := []string{"/sciget", "exec", "--catalog", "eessi", "--", "octave/11.1.0", "octave", "--gui"}
+		if !slices.Equal(m.launches[0].argv, want) || m.launches[0].action != "Open Octave GUI" {
+			t.Errorf("argv = %q, action %q, want %q", m.launches[0].argv, m.launches[0].action, want)
 		}
 	})
 	t.Run("the terminal runs the shell", func(t *testing.T) {

@@ -45,8 +45,9 @@ func (m model) buttons() []button {
 		return []button{{kind: "cancel", label: "×  Cancel install", caption: "stop, and delete any partial download", col: m.th.err.GetForeground()}}
 	}
 	if len(c.modules) > 0 {
-		// A host module: nothing to install, and no graphical entries yet.
-		return []button{{kind: "terminal", label: "›_ Open a terminal", caption: "a shell with its modules loaded · type exit to return", col: m.th.term}}
+		// A host module: nothing to install.
+		bs := []button{{kind: "terminal", label: "›_ Open a terminal", caption: "a shell with its modules loaded · type exit to return", col: m.th.term}}
+		return append(bs, m.guiButtons(c)...)
 	}
 	missing := strings.HasPrefix(m.location, notHere)
 	older := strings.Contains(m.location, "older build")
@@ -59,10 +60,7 @@ func (m model) buttons() []button {
 	}
 	bs := []button{terminal,
 		{kind: "container", label: "▣  Open container shell", caption: "a shell inside the container · type exit to return", col: m.th.term}}
-	for i, e := range c.entries {
-		bs = append(bs, button{kind: "gui", label: "►  Open " + strings.TrimSuffix(printable(e.label), "GUI"),
-			caption: "opens a window on the desktop", col: m.th.gui, entry: i})
-	}
+	bs = append(bs, m.guiButtons(c)...)
 	if missing {
 		for i := range bs {
 			bs[i].col = m.th.muted.GetForeground()
@@ -83,6 +81,16 @@ func (m model) buttons() []button {
 		bs = append(bs, button{kind: "install", label: "▼  Install", caption: "download if needed, and make its module", col: m.th.accent.GetForeground()})
 	}
 	return append(bs, button{kind: "about", label: "≡  About & commands", caption: "README, commands, licence and DOI", col: m.th.text.GetForeground()})
+}
+
+// guiButtons returns a button for each of c's graphical entries.
+func (m model) guiButtons(c container) []button {
+	var bs []button
+	for i, e := range c.entries {
+		bs = append(bs, button{kind: "gui", label: "►  Open " + printable(e.label),
+			caption: "opens a window on the desktop", col: m.th.gui, entry: i})
+	}
+	return bs
 }
 
 // press does what button i of the selected container does.

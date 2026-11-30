@@ -21,8 +21,23 @@ type moduleEntry struct {
 	Description string          `json:"description"`
 	Categories  []string        `json:"categories"`
 	Modules     []string        `json:"modules"`
-	GPU         json.RawMessage `json:"gpu"` // raw, so null and "" are told from absent
+	GPU         json.RawMessage `json:"gpu"`       // raw, so null and "" are told from absent
+	Launchers   json.RawMessage `json:"launchers"` // raw, so null is told from absent
 }
+
+// moduleLauncher is a graphical program of a module entry: "exec" is its
+// command, split on spaces with no quoting.
+type moduleLauncher struct {
+	Label string `json:"label"`
+	Exec  string `json:"exec"`
+}
+
+// execFirst and execArg match the words of a launcher's command: the first
+// is a program name (no path, not an option), the rest plain arguments.
+var (
+	execFirst = regexp.MustCompile(`^[A-Za-z0-9._@:+=][A-Za-z0-9._@:+=-]{0,127}$`)
+	execArg   = regexp.MustCompile(`^[A-Za-z0-9._/@:+=-]{1,128}$`)
+)
 
 // moduleName matches a module a catalog may ask to load: "/"-separated
 // parts of letters, digits and "._+-", each starting with a letter or digit,
@@ -66,11 +81,43 @@ func parseModuleCatalog(data []byte) ([]container, error) {
 				return nil, fmt.Errorf("module entry %q has an invalid module name %q", c.name(), m)
 			}
 		}
+		if e.Launchers != nil {
+			if err := parseLaunchers(&c, e.Launchers); err != nil {
+				return nil, fmt.Errorf("module entry %q: %w", c.name(), err)
+			}
+		}
 		seen[c.name()] = true
 		cs = append(cs, c)
 	}
 	slices.SortFunc(cs, compareContainers)
 	return cs, nil
+}
+
+// parseLaunchers adds the launchers in raw, a module entry's "launchers"
+// value, to c as entries, in catalog order.
+func parseLaunchers(c *container, raw json.RawMessage) error {
+	var launchers []moduleLauncher
+	if json.Unmarshal(raw, &launchers) != nil || len(launchers) == 0 {
+		return errors.New("launchers must be a non-empty array of launchers")
+	}
+	for _, l := range launchers {
+		words := strings.Fields(l.Exec)
+		switch {
+		case l.Label == "" || l.Label != strings.TrimSpace(l.Label) || printable(l.Label) != l.Label:
+			return fmt.Errorf("launcher label %q is empty, has spaces at an end or has a control character", printable(l.Label))
+		case slices.ContainsFunc(c.entries, func(e entry) bool { return e.label == l.Label }):
+			return fmt.Errorf("launcher %q is listed twice", l.Label)
+		case printable(l.Exec) != l.Exec:
+			return fmt.Errorf("launcher %q has a control character in its exec", l.Label)
+		case len(words) == 0 || !execFirst.MatchString(words[0]) || words[0] == "." || words[0] == "..":
+			return fmt.Errorf("launcher %q needs an exec that starts with a program name, not a path or an option", l.Label)
+		case slices.ContainsFunc(words[1:], func(w string) bool { return !execArg.MatchString(w) }):
+			return fmt.Errorf("launcher %q has an exec argument longer than 128 characters or with a character outside letters, digits and \"._/@:+=-\"", l.Label)
+		}
+		c.entries = append(c.entries, entry{label: l.Label, exec: strings.Join(words, " ")})
+	}
+	c.graphical = true
+	return nil
 }
 
 // moduleScript is the bash script runModule runs, with its values as
