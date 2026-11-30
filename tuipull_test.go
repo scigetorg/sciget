@@ -35,8 +35,8 @@ func TestTUIPull(t *testing.T) {
 		} {
 			m := pullModel(t)
 			m.location, m.module = tt.location, tt.module
-			if kinds := buttonKinds(m); kinds[len(kinds)-1] != tt.want {
-				t.Errorf("%s, %s: buttons %v, want %s last", tt.location, tt.module, kinds, tt.want)
+			if kinds := buttonKinds(m); kinds[len(kinds)-2] != tt.want || kinds[len(kinds)-1] != "about" {
+				t.Errorf("%s, %s: buttons %v, want %s before about", tt.location, tt.module, kinds, tt.want)
 			}
 		}
 	})
@@ -57,8 +57,8 @@ func TestTUIPull(t *testing.T) {
 			{location: onHere + " (downloaded)", module: "none · Install makes one", want: "install"},
 			{location: "couldn't check: permission denied", module: "none · Install makes one", want: "gui"},
 		} {
-			if kinds := buttonKinds(withoutMirrors(tt.location, tt.module)); kinds[len(kinds)-1] != tt.want {
-				t.Errorf("%s, %s: buttons %v, want %s last", tt.location, tt.module, kinds, tt.want)
+			if kinds := buttonKinds(withoutMirrors(tt.location, tt.module)); kinds[len(kinds)-2] != tt.want {
+				t.Errorf("%s, %s: buttons %v, want %s before about", tt.location, tt.module, kinds, tt.want)
 			}
 		}
 		m := withoutMirrors(notHere, "")
@@ -71,7 +71,7 @@ func TestTUIPull(t *testing.T) {
 	t.Run("Install of an older build asks first", func(t *testing.T) {
 		m := pullModel(t)
 		m.location, m.module = onHere+" (an older build)", "module load itksnap/4.4.0"
-		if m.press(len(m.buttons()) - 1); m.asking != "itksnap/4.4.0" || len(m.pulls) != 0 {
+		if m.press(len(m.buttons()) - 2); m.asking != "itksnap/4.4.0" || len(m.pulls) != 0 {
 			t.Errorf("asking %q, pulls %d", m.asking, len(m.pulls))
 		}
 	})

@@ -284,21 +284,22 @@ func TestOtherBuild(t *testing.T) {
 		version string
 		files   []string // created in the folder, relative
 		want    string   // relative; "" for none
+		date    string   // want's build date
 	}{
 		{name: "none", layout: "{tool}_{version}_{date}.simg"},
 		{name: "newest other build", layout: "{tool}_{version}_{date}.simg",
-			files: []string{"fsl_6.0.3_20190101.simg", "fsl_6.0.3_20200101.simg"}, want: "fsl_6.0.3_20200101.simg"},
+			files: []string{"fsl_6.0.3_20190101.simg", "fsl_6.0.3_20200101.simg"}, want: "fsl_6.0.3_20200101.simg", date: "20200101"},
 		{name: "date must be eight digits", layout: "{tool}_{version}_{date}.simg",
 			files: []string{"fsl_6.0.3_2019.simg", "fsl_6.0.3_2019010x.simg"}},
 		{name: "date named twice must agree", layout: "{tool}_{date}/{tool}_{version}_{date}.simg",
 			files: []string{"fsl_20190101/fsl_6.0.3_20200101.simg"}},
 		{name: "date named twice", layout: "{tool}_{date}/{tool}_{version}_{date}.simg",
-			files: []string{"fsl_20190101/fsl_6.0.3_20190101.simg"}, want: "fsl_20190101/fsl_6.0.3_20190101.simg"},
+			files: []string{"fsl_20190101/fsl_6.0.3_20190101.simg"}, want: "fsl_20190101/fsl_6.0.3_20190101.simg", date: "20190101"},
 		{name: "another version does not count", layout: "{tool}_{version}_{date}.simg",
 			files: []string{"fsl_6.0.4_20190101.simg"}},
 		{name: "glob characters in the layout are literal", layout: "images[1]/{tool}_{version}_{date}.simg",
 			files: []string{"images[1]/fsl_6.0.3_20190101.simg", "images1/fsl_6.0.3_20200101.simg"},
-			want:  "images[1]/fsl_6.0.3_20190101.simg"},
+			want:  "images[1]/fsl_6.0.3_20190101.simg", date: "20190101"},
 		{name: "glob characters in the version are literal", layout: "{tool}_{version}_{date}.simg", version: "6.0.*",
 			files: []string{"fsl_6.0.3_20190101.simg"}},
 	}
@@ -318,7 +319,7 @@ func TestOtherBuild(t *testing.T) {
 			if tt.version != "" {
 				c.version = tt.version
 			}
-			got, err := otherBuild(dir, tt.layout, c)
+			got, date, err := otherBuild(dir, tt.layout, c)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,8 +327,8 @@ func TestOtherBuild(t *testing.T) {
 			if tt.want != "" {
 				want = filepath.Join(dir, filepath.FromSlash(tt.want))
 			}
-			if got != want {
-				t.Errorf("otherBuild = %q, want %q", got, want)
+			if got != want || date != tt.date {
+				t.Errorf("otherBuild = %q, %q; want %q, %q", got, date, want, tt.date)
 			}
 		})
 	}
@@ -522,5 +523,46 @@ func TestNotOnMachineError(t *testing.T) {
 		if got := (notOnMachineError{name: tt.name}).Error(); got != tt.want {
 			t.Errorf("Error() = %q, want %q", got, tt.want)
 		}
+	}
+}
+
+func TestContainerPrompt(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		tool, version string
+		want          string
+	}{
+		{name: "plain", tool: "fsl", version: "6.0.3", want: "[fsl/6.0.3] Apptainer> "},
+		{name: "allowed punctuation kept", tool: "a_b-c+d", version: "1.2", want: "[a_b-c+d/1.2] Apptainer> "},
+		{name: "shell characters replaced", tool: "x$(id)`", version: "\\u\x1b[31m", want: "[x__id__/_u__31m] Apptainer> "},
+		{name: "non-ASCII replaced", tool: "été", version: "1", want: "[_t_/1] Apptainer> "},
+		{name: "cut to 32 bytes", tool: strings.Repeat("a", 40), version: "1",
+			want: "[" + strings.Repeat("a", 32) + "/1] Apptainer> "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := containerPrompt(container{tool: tt.tool, version: tt.version}); got != tt.want {
+				t.Errorf("containerPrompt = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestShellBanner(t *testing.T) {
+	c := container{tool: "fsl", version: "6.0.3", image: "fsl_6.0.3", buildDate: "20200905"}
+	for _, tt := range []struct {
+		name string
+		loc  location
+		want string
+	}{
+		{name: "downloaded", loc: location{path: "/s/x.simg"},
+			want: "sciget: container shell in fsl/6.0.3 (fsl_6.0.3_20200905). Type exit to return."},
+		{name: "an older build on a share", loc: location{path: "/s/x.simg", share: "neuro", older: true, buildDate: "20190101"},
+			want: "sciget: container shell in fsl/6.0.3 (fsl_6.0.3_20190101, neuro share). Type exit to return."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shellBanner(c, tt.loc); got != tt.want {
+				t.Errorf("shellBanner = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

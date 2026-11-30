@@ -20,11 +20,12 @@ var runApptainer = execApptainer
 
 // location is where a container was found: its path, the catalog whose
 // share holds it ("" when it is in the store), and whether it is another
-// build than the catalog's, usually an older one.
+// build than the catalog's, usually an older one, with that build's date.
 type location struct {
-	path  string
-	share string
-	older bool
+	path      string
+	share     string
+	older     bool
+	buildDate string // set only when older
 }
 
 // notOnMachineError identifies a known container missing from local storage.
@@ -113,37 +114,37 @@ func locate(cfg config, c container) (location, error) {
 		return location{path: path}, nil
 	}
 	if share.Dir != "" {
-		path, err := otherBuild(share.Dir, shareLayout, c)
+		path, date, err := otherBuild(share.Dir, shareLayout, c)
 		if err != nil {
 			return location{}, err
 		}
 		if path != "" {
-			return location{path: path, share: share.Name, older: true}, nil
+			return location{path: path, share: share.Name, older: true, buildDate: date}, nil
 		}
 	}
-	path, err = otherBuild(dir, layout, c)
+	path, date, err := otherBuild(dir, layout, c)
 	if err != nil {
 		return location{}, err
 	}
 	if path != "" {
-		return location{path: path, older: true}, nil
+		return location{path: path, older: true, buildDate: date}, nil
 	}
 	return location{}, notOnMachineError{name: c.name()}
 }
 
-// otherBuild returns the path of the newest build of c's tool and version in
-// dir other than c's own, or "" if there is none. A build date is eight
-// digits.
-func otherBuild(dir, layout string, c container) (string, error) {
+// otherBuild returns the path and build date of the newest build of c's
+// tool and version in dir other than c's own, or "" if there is none. A
+// build date is eight digits.
+func otherBuild(dir, layout string, c container) (path, date string, err error) {
 	if _, err := layoutPath(layout, c); err != nil {
-		return "", err
+		return "", "", err
 	}
 	// The layout is escaped first: its own characters are literal too.
 	pattern := strings.NewReplacer("{tool}", globEscape(c.tool), "{version}", globEscape(c.version),
 		"{date}", strings.Repeat("[0-9]", 8)).Replace(globEscape(layout))
 	matches, err := filepath.Glob(filepath.Join(globEscape(dir), filepath.FromSlash(pattern)))
 	if err != nil {
-		return "", fmt.Errorf("locating %s: %w", c.name(), err)
+		return "", "", fmt.Errorf("locating %s: %w", c.name(), err)
 	}
 	best, bestDate := "", ""
 	for _, match := range matches {
@@ -159,14 +160,14 @@ func otherBuild(dir, layout string, c container) (string, error) {
 			}
 			path, err := findContainer(dir, layout, other)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			if path != "" {
 				best, bestDate = path, other.buildDate
 			}
 		}
 	}
-	return best, nil
+	return best, bestDate, nil
 }
 
 // globEscape escapes the characters filepath.Glob treats as special.
@@ -415,7 +416,7 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 		Args:              exactArgs(1),
 		ValidArgsFunction: completeContainerNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runContainerVerb(cmd, verb, args, dryRun)
+			return runContainerVerb(cmd, verb, args, dryRun, false)
 		},
 	}
 	if verb == "exec" {
@@ -434,10 +435,11 @@ func newApptainerVerbCommand(verb string) *cobra.Command {
 	return cmd
 }
 
-// runContainerVerb runs verb (exec or shell) for args[0], a container or a
-// module entry, with the rest of args as the command; with dryRun it prints
-// the command line instead. cmd's --catalog picks the catalog.
-func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun bool) error {
+// runContainerVerb runs verb (exec or shell) for args[0], a container or,
+// unless containerOnly, a module entry, with the rest of args as the
+// command; with dryRun it prints the command line instead. cmd's --catalog
+// picks the catalog.
+func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun, containerOnly bool) error {
 	catalogName, err := catalogFlag(cmd)
 	if err != nil {
 		return err
@@ -453,6 +455,10 @@ func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun boo
 	cfg, err := readConfig()
 	if err != nil {
 		return err
+	}
+	if len(c.modules) > 0 && containerOnly {
+		return fmt.Errorf("%s in catalog %s is a module, not a container; open it with: %s",
+			c.name(), c.catalog, shellJoin([]string{"sciget", "shell", "--catalog", c.catalog, c.name()}))
 	}
 	if len(c.modules) > 0 {
 		return runModule(cfg, cmd.OutOrStdout(), c, args[1:], dryRun)
@@ -483,13 +489,63 @@ func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun boo
 	if err != nil {
 		return err
 	}
+	if verb == "shell" && !setsPrompt(argv) {
+		// Before the image, which is a shell's last argument.
+		argv = slices.Insert(argv, len(argv)-1, "--env", "PS1="+containerPrompt(c))
+	}
 	if dryRun {
 		// The resolved path, so the printed line runs the same binary.
 		line := shellJoin(append([]string{path}, argv[1:]...))
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
 		return err
 	}
+	if stderr := cmd.ErrOrStderr(); verb == "shell" && isTerminal(stderr) {
+		fmt.Fprintln(stderr, shellBanner(c, loc))
+	}
 	return runApptainer(path, argv, os.Environ())
+}
+
+// containerPrompt returns the prompt of a shell in c: "[tool/version]
+// Apptainer> ", with tool and version reduced to characters no shell
+// expands.
+func containerPrompt(c container) string {
+	return "[" + promptToken(c.tool) + "/" + promptToken(c.version) + "] Apptainer> "
+}
+
+// promptToken returns s with each character outside [A-Za-z0-9._+-]
+// replaced by "_", cut to 32 bytes.
+func promptToken(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || strings.ContainsRune("._+-", r) {
+			return r
+		}
+		return '_'
+	}, s)
+	return s[:min(len(s), 32)]
+}
+
+// setsPrompt reports whether the caller's environment or argv, an
+// Apptainer command line, already sets the container's PS1.
+func setsPrompt(argv []string) bool {
+	if os.Getenv("APPTAINERENV_PS1") != "" || os.Getenv("SINGULARITYENV_PS1") != "" {
+		return true
+	}
+	return slices.ContainsFunc(argv, func(arg string) bool {
+		return strings.HasPrefix(arg, "PS1=") || strings.HasPrefix(arg, "--env=PS1=") || strings.Contains(arg, ",PS1=")
+	})
+}
+
+// shellBanner is the line a container shell prints first: the container,
+// the image file of the build that runs, and the share that holds it.
+func shellBanner(c container, loc location) string {
+	where := c.fileName()
+	if loc.older {
+		where = c.image + "_" + loc.buildDate
+	}
+	if loc.share != "" {
+		where += ", " + loc.share + " share"
+	}
+	return fmt.Sprintf("sciget: container shell in %s (%s). Type exit to return.", printable(c.name()), printable(where))
 }
 
 // completeContainerNames suggests names only for the first argument.

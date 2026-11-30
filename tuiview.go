@@ -16,6 +16,7 @@ const (
 	navRows       = 3
 	logoWidth     = 12
 	pillWidth     = 12 // Quit and Clear
+	helpWidth     = 10
 	updateWidth   = 25
 	refreshWidth  = 26
 	buttonWidth   = 30
@@ -46,7 +47,8 @@ type crumb struct {
 // click always lands on what is drawn.
 type layout struct {
 	tooSmall, stacked        bool
-	quit, update, version    rect
+	help, quit, update       rect
+	version                  rect
 	crumbs                   []crumb
 	search, clear            rect
 	software, details, activ rect // panel frames; activ.w is 0 when Activity is hidden
@@ -67,7 +69,8 @@ func (m model) layout() layout {
 	}
 	l.quit = rect{w - 1 - pillWidth, 0, pillWidth, navRows}
 	l.update = rect{l.quit.x - 1 - updateWidth, 0, updateWidth, navRows}
-	l.version = rect{logoWidth + 2, 1, l.update.x - logoWidth - 5, 1}
+	l.help = rect{l.update.x - 1 - helpWidth, 0, helpWidth, navRows}
+	l.version = rect{logoWidth + 2, 1, l.help.x - logoWidth - 5, 1}
 	top := navRows + 3
 	if m.loadErr != nil {
 		if m.emptyControl() == refreshControl {
@@ -173,6 +176,8 @@ func (m model) hit(l layout, x, y int) target {
 	switch {
 	case l.tooSmall:
 		return target{}
+	case in(l.help):
+		return target{ctl: helpControl}
 	case in(l.quit):
 		return target{ctl: quitControl}
 	case in(l.update):
@@ -380,6 +385,7 @@ func (m model) View() tea.View {
 		m.viewDetails(put, l)
 		m.viewActivity(put, l)
 	}
+	m.viewOverlay(put)
 	v.SetContent(lipgloss.NewCompositor(layers...).Render())
 	return v
 }
@@ -440,6 +446,8 @@ func (m model) viewNavbar(put draw, l layout) {
 	if m.checking {
 		label = m.spin.View() + " Checking…"
 	}
+	put(l.help.x, 0, m.th.pill("? Help", m.focusColour(helpControl, m.th.text.GetForeground()), helpWidth,
+		m.pressed.ctl == helpControl, m.th.band))
 	put(l.update.x, 0, m.th.pill(label, m.focusColour(updateControl, m.th.text.GetForeground()), updateWidth, false, m.th.band))
 	put(l.quit.x, 0, m.th.pill("×  Quit", m.focusColour(quitControl, m.th.err.GetForeground()), pillWidth,
 		m.pressed.ctl == quitControl, m.th.band))

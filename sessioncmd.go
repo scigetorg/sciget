@@ -34,7 +34,7 @@ func newShellCommand() *cobra.Command {
 				if len(args) != 1 {
 					return usageError{fmt.Sprintf("--container accepts 1 arg(s), received %d", len(args))}
 				}
-				return runContainerShell(cmd, args[0], dryRun)
+				return runContainerVerb(cmd, "shell", args, dryRun, true)
 			}
 			catalogName, err := catalogFlag(cmd)
 			if err != nil {
@@ -68,28 +68,6 @@ func newShellCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the command sciget would run instead of running it")
 	addCatalogFlag(cmd)
 	return cmd
-}
-
-// runContainerShell opens a shell inside the container name, which must not
-// be a module entry.
-func runContainerShell(cmd *cobra.Command, name string, dryRun bool) error {
-	catalogName, err := catalogFlag(cmd)
-	if err != nil {
-		return err
-	}
-	containers, err := readContainers(catalogName)
-	if err != nil {
-		return err
-	}
-	c, err := lookupContainer(containers, name, catalogName)
-	if err != nil {
-		return err
-	}
-	if len(c.modules) > 0 {
-		return fmt.Errorf("%s in catalog %s is a module, not a container; open it with: %s",
-			c.name(), c.catalog, shellJoin([]string{"sciget", "shell", "--catalog", c.catalog, c.name()}))
-	}
-	return runContainerVerb(cmd, "shell", []string{name}, dryRun)
 }
 
 // newAddCommand builds "sciget add", which "sciget session add" repeats.

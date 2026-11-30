@@ -86,6 +86,7 @@ func TestHit(t *testing.T) {
 	}{
 		{name: "Quit", size: wide, x: 150, y: 1, want: target{ctl: quitControl}},
 		{name: "Check for updates", size: wide, x: 125, y: 0, want: target{ctl: updateControl}},
+		{name: "Help", size: wide, x: 112, y: 1, want: target{ctl: helpControl}},
 		{name: "search box", size: wide, x: 80, y: 4, want: target{ctl: searchControl}},
 		{name: "Clear hidden without text", size: wide, x: 118, y: 4},
 		{name: "Clear with text", size: wide, search: "fsl", x: 118, y: 4, want: target{ctl: clearControl}},
@@ -322,8 +323,12 @@ func TestView(t *testing.T) {
 		{name: "medium", width: 120, height: 40, want: []string{"Software (2)", "Details", "• Ready"}, lacks: []string{"Activity"}},
 		{name: "compact", width: 80, height: 24, want: []string{"Category ─", "Name ─", "Version ─", "Open a terminal"}},
 		{name: "compact, buttons scroll", width: 80, height: 24, setup: func(m *model) { m.selectName("itksnap", "4.4.0") },
-			want: []string{"▼ 2 more"}},
+			want: []string{"▼ 3 more"}},
 		{name: "undersized", width: 60, height: 20, want: []string{"at least 80 by 24"}},
+		{name: "Help over the screen", width: 80, height: 24, setup: func(m *model) { m.openHelp() },
+			want: []string{"? Help", "┌─ Help", "× Close", "Navigation", "of ", "Esc to close"}, lacks: []string{"Category ─"}},
+		{name: "no overlay when undersized", width: 60, height: 20, setup: func(m *model) { m.openHelp() },
+			want: []string{"at least 80 by 24"}, lacks: []string{"Navigation"}},
 		{name: "empty state", width: 100, height: 30, loadErr: &catalogError{name: "neuro", err: &notDownloadedError{}},
 			want: []string{"hasn't been downloaded yet", "Refresh catalogs"}, lacks: []string{"Details"}},
 		{name: "launches and a wrapped failure", width: 160, height: 45, setup: func(m *model) {
