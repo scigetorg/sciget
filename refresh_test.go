@@ -141,7 +141,13 @@ func TestRefreshCatalog(t *testing.T) {
 				srv.Close()
 			}
 
-			dir := t.TempDir()
+			catalogURL := srv.URL + "/catalog.json"
+			cat := catalog{Name: "neuro", URL: catalogURL, Domain: tt.domain, Dir: tt.dir, Use: true}
+			cacheDir := registerCatalog(t, cat)
+			dir := cat.dir(cacheDir)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			path := filepath.Join(dir, "apps.json")
 			old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			jsonPath := filepath.Join(dir, "catalog.json")
@@ -181,9 +187,7 @@ func TestRefreshCatalog(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			catalogURL := srv.URL + "/catalog.json"
-			cat := catalog{Name: "neuro", URL: catalogURL, Domain: tt.domain, Dir: tt.dir}
-			changed, empty, err := refreshCatalog(onceReader(srv.Client(), maxSize), cat, dir)
+			changed, empty, err := refreshCatalog(onceReader(srv.Client(), maxSize), cat, cacheDir)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
@@ -193,6 +197,10 @@ func TestRefreshCatalog(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			// The marker stays only after a write that failed past it.
+			if _, err := os.Stat(filepath.Join(dir, "incomplete")); (err == nil) != tt.appsDir {
+				t.Errorf("incomplete marker: %v, want it %v", err, tt.appsDir)
 			}
 			if tt.appsDir {
 				// apps.json could not be replaced, but catalog.json was first.
@@ -245,7 +253,7 @@ func TestRefreshCatalog(t *testing.T) {
 				if err := os.Chtimes(path, old, old); err != nil {
 					t.Fatal(err)
 				}
-				changed, _, err := refreshCatalog(onceReader(srv.Client(), maxSize), cat, dir)
+				changed, _, err := refreshCatalog(onceReader(srv.Client(), maxSize), cat, cacheDir)
 				if err != nil || changed {
 					t.Errorf("second refresh: changed = %v, error = %v, want no change", changed, err)
 				}
@@ -276,4 +284,25 @@ func TestRefreshCatalog(t *testing.T) {
 			}
 		})
 	}
+}
+
+// registerCatalog points SCIGET_CONFIG at a new config whose cache folder
+// is a temporary one, lists the catalogs in catalogs.json beside it, and
+// returns the cache folder.
+func registerCatalog(t *testing.T, catalogs ...catalog) string {
+	t.Helper()
+	base := t.TempDir()
+	t.Setenv("SCIGET_CONFIG", filepath.Join(base, "config.json"))
+	cacheDir := filepath.Join(base, "cache")
+	if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{"cache_dir": cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := catalogListPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCatalogList(path, catalogs, false); err != nil {
+		t.Fatal(err)
+	}
+	return cacheDir
 }

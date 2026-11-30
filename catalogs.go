@@ -164,6 +164,21 @@ func usedCatalogs() (cacheDir string, used []catalog, err error) {
 	return cacheDir, used, nil
 }
 
+// lockCatalogs waits for the exclusive lock on the catalog cache in
+// cacheDir, creating its lock file, and returns its release. A command
+// holds it while it changes catalogs.json or a catalog's copy. It must not
+// be held while calling readContainers, which takes the shared lock.
+func lockCatalogs(cacheDir string) (func(), error) {
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return nil, fmt.Errorf("locking the catalog cache: %w", err)
+	}
+	unlock, err := lockCacheExclusive(filepath.Join(cacheDir, "catalogs.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("locking the catalog cache: %w", err)
+	}
+	return unlock, nil
+}
+
 // catalogListPath returns the path of catalogs.json, beside the config
 // file.
 func catalogListPath() (string, error) {

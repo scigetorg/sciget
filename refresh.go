@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -95,7 +97,7 @@ func refreshCatalogs() ([]refreshResult, error) {
 	read := onceReader(client, maxSize)
 	var results []refreshResult
 	for _, cat := range used {
-		changed, empty, err := refreshCatalog(read, cat, cat.dir(cacheDir))
+		changed, empty, err := refreshCatalog(read, cat, cacheDir)
 		results = append(results, refreshResult{name: cat.Name, changed: changed, empty: empty, err: err})
 	}
 	return results, nil
@@ -113,11 +115,14 @@ func newHTTPClient(cfg config) (*http.Client, error) {
 
 // refreshCatalog reads cat's catalog JSON with read (taking its domain
 // from a domains file), then its apps list, and if either differs from the
-// copy in dir, replaces it there: catalog.json, then apps.json. An empty
-// catalog's apps list is {}. It reports whether it replaced either and
-// whether the catalog is empty. Any failure leaves the copy as it was.
-// Each success also writes the URL to dir's url file.
-func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog, dir string) (changed, empty bool, err error) {
+// copy in cat's folder in cacheDir, replaces it there: catalog.json, then
+// apps.json. An empty catalog's apps list is {}. It reports whether it
+// replaced either and whether the catalog is empty. A failed download
+// leaves the copy as it was; a failed write leaves an incomplete marker
+// until a refresh succeeds. Each success also writes the URL to the
+// folder's url file. It writes under the catalog cache lock, and not at
+// all once no catalog listed keeps its copy in that folder.
+func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog, cacheDir string) (changed, empty bool, err error) {
 	data, base, err := read(cat.URL)
 	if err != nil {
 		return false, false, err
@@ -162,6 +167,20 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 			return false, false, fmt.Errorf("downloaded catalog is invalid: %w", err)
 		}
 	}
+
+	unlock, err := lockCatalogs(cacheDir)
+	if err != nil {
+		return false, false, err
+	}
+	defer unlock()
+	_, catalogs, err := readCatalogs()
+	if err != nil {
+		return false, false, err
+	}
+	dir := cat.dir(cacheDir)
+	if !slices.ContainsFunc(catalogs, func(c catalog) bool { return c.URL != "" && c.dir(cacheDir) == dir }) {
+		return false, empty, nil // removed during the download
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, false, fmt.Errorf("writing catalog: %w", err)
 	}
@@ -170,8 +189,9 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		return false, false, fmt.Errorf("writing catalog: %w", err)
 	}
 	// The two files are not replaced as one: if the second write fails, the
-	// next refresh puts it right. The catalog JSON goes first, since it says
-	// how to read the apps list.
+	// marker stays and the next refresh puts it right. The catalog JSON goes
+	// first, since it says how to read the apps list.
+	marker := filepath.Join(dir, "incomplete")
 	for _, file := range []struct {
 		name string
 		data []byte
@@ -181,10 +201,18 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, file.data) {
 			continue
 		}
+		if !changed {
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				return false, empty, fmt.Errorf("writing catalog: %w", err)
+			}
+		}
 		if err := writeCatalog(path, file.data, file.mode); err != nil {
 			return changed, empty, fmt.Errorf("writing catalog: %w", err)
 		}
 		changed = true
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return changed, empty, fmt.Errorf("writing catalog: %w", err)
 	}
 	return changed, empty, nil
 }

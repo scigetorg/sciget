@@ -83,18 +83,24 @@ type catalogApp struct {
 // others are marked shadowed. A catalog name other than ""
 // reads that catalog in use alone, as if it were the only one.
 func readContainers(catalogName string) ([]container, error) {
-	var cacheDir string
+	cfg, err := readConfig()
+	if err != nil {
+		return nil, err
+	}
+	cacheDir, _, err := cfg.get("cache_dir")
+	if err != nil {
+		return nil, err
+	}
+	// Held until the catalogs are read, so no refresh or removal is seen
+	// half done.
+	unlock := lockCacheShared(filepath.Join(cacheDir, "catalogs.lock"))
+	defer unlock()
 	var used []catalog
-	var err error
 	if catalogName == "" {
 		cacheDir, used, err = usedCatalogs()
 	} else {
 		cacheDir, used, err = namedCatalog(catalogName)
 	}
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := readConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +110,9 @@ func readContainers(catalogName string) ([]container, error) {
 	}
 	var all []container
 	for _, cat := range used {
+		if _, err := os.Stat(filepath.Join(cat.dir(cacheDir), "incomplete")); err == nil {
+			return nil, fmt.Errorf("catalog %q was not fully refreshed; run: sciget refresh", cat.Name)
+		}
 		// The catalog JSON first, since it says how to read the apps list.
 		cj, err := loadCatalogJSON(filepath.Join(cat.dir(cacheDir), "catalog.json"))
 		if err != nil {

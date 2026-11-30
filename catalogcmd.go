@@ -168,6 +168,33 @@ func readCatalogFile(system bool) (catalogFile, error) {
 	return catalogFile{path: l.userPath, catalogs: l.user, layers: l}, nil
 }
 
+// lockCatalogFile waits for the catalog cache lock, then reads the file a
+// command changes, as readCatalogFile does. The caller releases the lock.
+// The system file needs no lock: it is replaced by renaming, and a system
+// change deletes no cache folder.
+func lockCatalogFile(system bool) (catalogFile, func(), error) {
+	unlock := func() {}
+	if !system {
+		cfg, err := readConfig()
+		if err != nil {
+			return catalogFile{}, nil, err
+		}
+		cacheDir, _, err := cfg.get("cache_dir")
+		if err != nil {
+			return catalogFile{}, nil, err
+		}
+		if unlock, err = lockCatalogs(cacheDir); err != nil {
+			return catalogFile{}, nil, err
+		}
+	}
+	f, err := readCatalogFile(system)
+	if err != nil {
+		unlock()
+		return catalogFile{}, nil, err
+	}
+	return f, unlock, nil
+}
+
 func (f catalogFile) write() error {
 	return writeCatalogList(f.path, f.catalogs, f.system)
 }
@@ -189,10 +216,6 @@ func (f catalogFile) systemCatalog(name string) (catalog, bool) {
 // directory, in the user's file only. A user may not add a system
 // catalog's name. If any catalog cannot be added, none is.
 func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
-	f, err := readCatalogFile(system)
-	if err != nil {
-		return err
-	}
 	if err := checkCatalogName(c.Name); err != nil {
 		return usageError{fmt.Sprintf("invalid catalog name %q: %s", c.Name, err)}
 	}
@@ -203,6 +226,11 @@ func addCatalog(w io.Writer, c catalog, last, forceUpdate, system bool) error {
 	if err != nil {
 		return err
 	}
+	f, unlock, err := lockCatalogFile(system)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !last {
 		// Each is placed first in turn, so place them in reverse.
 		slices.Reverse(catalogs)
@@ -344,10 +372,11 @@ func newCatalogs(c catalog, system bool) (catalogs []catalog, empty []string, er
 // a user entry for a system catalog shows the system's again. A user may
 // not remove a system catalog.
 func removeCatalog(w io.Writer, name string, system bool) error {
-	f, err := readCatalogFile(system)
+	f, unlock, err := lockCatalogFile(system)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	i := findCatalog(f.catalogs, name)
 	if i < 0 {
 		if _, ok := f.systemCatalog(name); ok {
@@ -374,10 +403,11 @@ func removeCatalog(w io.Writer, name string, system bool) error {
 // catalog, the user's file records only whether it is in use: its position
 // stays the system's.
 func useCatalog(w io.Writer, name string, use, last, system bool) error {
-	f, err := readCatalogFile(system)
+	f, unlock, err := lockCatalogFile(system)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	i := findCatalog(f.catalogs, name)
 	if _, ok := f.systemCatalog(name); ok && (i < 0 || f.catalogs[i].URL == "") {
 		if last {
