@@ -34,19 +34,19 @@ type container struct {
 	shadowed      bool     // another catalog in use provides the same name
 	entries       []entry  // graphical entries: a container's visible ones in key order, a module entry's launchers in catalog order
 	published     download // the image's size and SHA-256, if the catalog gives them
+	description   string   // one line, whitespace collapsed
 
 	// A module catalog's entries have no image: they are host modules.
-	modules     []string // the modules to load, the stack's first; none for a container
-	gpu         string   // "cuda" for a module entry that needs an NVIDIA GPU
-	init        string   // the catalog's script that sets up the module command
-	description string
+	modules []string // the modules to load, the stack's first; none for a container
+	gpu     string   // "cuda" for a module entry that needs an NVIDIA GPU
+	init    string   // the catalog's script that sets up the module command
 }
 
 // entry is a graphical program of a catalog entry: a visible container
 // entry with a command, or a module entry's launcher.
 type entry struct {
 	key   string // "fsleyesGUI-fsl 6.0.3"; empty for a module entry's launcher
-	label string // "fsleyes", the key before "-" without "GUI"; or a launcher's label
+	label string // "fsleyes", the key before "-" without "GUI" or spaces around it; or a launcher's label
 	exec  string // "fsleyes"
 }
 
@@ -59,8 +59,9 @@ func (c container) fileName() string { return c.image + "_" + c.buildDate }
 
 // catalogTool is one tool in apps.json, holding its entries by key.
 type catalogTool struct {
-	Categories []string              `json:"categories"`
-	Apps       map[string]catalogApp `json:"apps"`
+	Categories  []string              `json:"categories"`
+	Description string                `json:"description"`
+	Apps        map[string]catalogApp `json:"apps"`
 }
 
 // catalogApp is one entry of apps.json. Its "version" field holds the
@@ -334,6 +335,10 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 
 	byName := map[string]*container{}
 	for tool, t := range tools {
+		// The description is display text from tool READMEs, so it is
+		// cleaned rather than refused: collapsed, so a newline cannot join
+		// words, then cleaned whole, so no escape sequence is split.
+		description := strings.Join(strings.Fields(printable(strings.Join(strings.Fields(t.Description), " "))), " ")
 		for key, app := range t.Apps {
 			// Every string kept is checked here, once, so no output path
 			// can print a terminal escape from a catalog.
@@ -393,7 +398,7 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 			if c == nil {
 				c = &container{tool: tool, version: toolVersion, image: image,
 					buildDate: app.BuildDate, categories: t.Categories, hidden: true, otherMachine: true,
-					apptainerArgs: app.ApptainerArgs, published: published}
+					apptainerArgs: app.ApptainerArgs, published: published, description: description}
 				byName[c.name()] = c
 			}
 			if app.BuildDate != c.buildDate {
@@ -422,7 +427,7 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 				c.hidden = false
 				if app.Exec != "" {
 					label, _, _ := strings.Cut(key, "-")
-					c.entries = append(c.entries, entry{key: key, label: strings.TrimSuffix(label, "GUI"), exec: app.Exec})
+					c.entries = append(c.entries, entry{key: key, label: strings.TrimSpace(strings.TrimSuffix(label, "GUI")), exec: app.Exec})
 				}
 			}
 		}

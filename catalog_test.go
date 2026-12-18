@@ -19,6 +19,7 @@ func TestLoadCatalog(t *testing.T) {
 		licences, dois []string
 		apptainerArgs  []string
 		entries        []string // "label:exec" per entry, checked when set
+		description    string
 		published      download
 		arch           string // the host architecture, when set
 		archFromNames  bool
@@ -122,7 +123,20 @@ func TestLoadCatalog(t *testing.T) {
 			want: []string{"fsl/6.0.3 fsl_6.0.3_1 [] graphical"}, entries: []string{"bet:bet", "fsleyes:fsleyes"}},
 		{name: "label with a space",
 			json: `{"napari": {"apps": {"napari GUI-napari 0.9.2": {"version": "20250101", "exec": "napari"}}}}`,
-			want: []string{"napari/0.9.2 napari_0.9.2_20250101 [] graphical"}},
+			want: []string{"napari/0.9.2 napari_0.9.2_20250101 [] graphical"}, entries: []string{"napari:napari"}},
+		{name: "description on every version, whitespace collapsed",
+			json: `{"fsl": {"description": " FSL is  a\nlibrary.\t", "apps": {"fsl 1": {"version": "1"}, "fsl 2": {"version": "2"}}}}`,
+			want: []string{"fsl/1 fsl_1_1 []", "fsl/2 fsl_2_2 []"}, description: "FSL is a library."},
+		{name: "description null", json: `{"fsl": {"description": null, "apps": {"fsl 1": {"version": "1"}}}}`,
+			want: []string{"fsl/1 fsl_1_1 []"}},
+		{name: "description cleaned of escapes and format characters",
+			json: `{"fsl": {"description": "a \u200b b\u001b[31m red\u00ad", "apps": {"fsl 1": {"version": "1"}}}}`,
+			want: []string{"fsl/1 fsl_1_1 []"}, description: "a b red"},
+		{name: "description: an escape sequence holding a space goes whole",
+			json: `{"fsl": {"description": "a \u001b]0;hidden title\u0007 b", "apps": {"fsl 1": {"version": "1"}}}}`,
+			want: []string{"fsl/1 fsl_1_1 []"}, description: "a b"},
+		{name: "description not a string", json: `{"fsl": {"description": 1, "apps": {"fsl 1": {"version": "1"}}}}`,
+			wantErr: "cannot unmarshal number"},
 		{name: "image names the container",
 			json: `{"amico": {"apps": {"amico 2.1.0 arm64":
 				{"version": "20260512", "image": "amico_2.1.0_arm64", "show_in_applist": false}}}}`,
@@ -303,6 +317,9 @@ func TestLoadCatalog(t *testing.T) {
 					if !slices.Equal(got, tt.entries) {
 						t.Errorf("entries = %q, want %q", got, tt.entries)
 					}
+				}
+				if c.description != tt.description {
+					t.Errorf("description = %q, want %q", c.description, tt.description)
 				}
 				if c.published != tt.published {
 					t.Errorf("published = %+v, want %+v", c.published, tt.published)

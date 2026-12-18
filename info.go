@@ -11,11 +11,11 @@ import (
 // containerInfo holds the display values for one container, or for a
 // module catalog's entry when module is set.
 type containerInfo struct {
-	name, catalog, build, categories, licence, doi, gui, location string
+	name, catalog, description, build, categories, licence, doi, gui, location string
 
-	module                                bool
-	description, modules, init, load, run string
-	gpu                                   string // "" when the entry needs none
+	module                   bool
+	modules, init, load, run string
+	gpu                      string // "" when the entry needs none
 }
 
 // readContainerInfo returns a winner's metadata and local location, from
@@ -30,7 +30,7 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 		return containerInfo{}, err
 	}
 	info := containerInfo{
-		name: c.name(), catalog: c.catalog,
+		name: c.name(), catalog: c.catalog, description: c.description,
 		build:      fmt.Sprintf("%s (%s)", c.buildDate, c.fileName()),
 		categories: strings.Join(c.categories, ", "),
 		licence:    strings.Join(c.licences, ", "), doi: strings.Join(c.dois, ", "),
@@ -43,6 +43,9 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 	}
 	if len(shadowed) > 0 {
 		info.catalog += " (also in: " + strings.Join(shadowed, ", ") + ", shadowed)"
+	}
+	if info.description == "" {
+		info.description = "(none)"
 	}
 	if info.categories == "" {
 		info.categories = "(none)"
@@ -86,10 +89,6 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 // moduleEntryInfo fills info's module fields from c, a module catalog's entry.
 func moduleEntryInfo(cfg config, info containerInfo, c container) containerInfo {
 	info.module = true
-	info.description = c.description
-	if info.description == "" {
-		info.description = "(none)"
-	}
 	info.modules = strings.Join(c.modules, " ")
 	if c.gpu != "" {
 		info.gpu = "NVIDIA (" + c.gpu + ")"
@@ -126,26 +125,23 @@ func newInfoCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			rows := [][2]string{{"Name:", info.name}, {"Catalog:", info.catalog}, {"Description:", info.description}}
 			if info.module {
-				rows := [][2]string{{"Name:", info.name}, {"Catalog:", info.catalog}, {"Description:", info.description},
-					{"Categories:", info.categories}, {"Modules:", info.modules}, {"GPU:", info.gpu}, {"GUI:", info.gui}, {"Init:", info.init},
-					{"Load:", info.load}, {"Run:", info.run}}
-				for _, r := range rows {
-					if r[1] == "" { // GPU and GUI, when not set
-						continue
-					}
-					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%-13s%s\n", r[0], r[1]); err != nil {
-						return err
-					}
-				}
-				return nil
+				rows = append(rows, [][2]string{{"Categories:", info.categories}, {"Modules:", info.modules},
+					{"GPU:", info.gpu}, {"GUI:", info.gui}, {"Init:", info.init}, {"Load:", info.load}, {"Run:", info.run}}...)
+			} else {
+				rows = append(rows, [][2]string{{"Build:", info.build}, {"Categories:", info.categories},
+					{"Licence:", info.licence}, {"DOI:", info.doi}, {"GUI:", info.gui}, {"Location:", info.location}}...)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(),
-				"%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n%-13s%s\n",
-				"Name:", info.name, "Catalog:", info.catalog, "Build:", info.build,
-				"Categories:", info.categories, "Licence:", info.licence, "DOI:", info.doi,
-				"GUI:", info.gui, "Location:", info.location)
-			return err
+			for _, r := range rows {
+				if r[1] == "" { // a module entry's GPU and GUI, when not set
+					continue
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%-13s%s\n", r[0], r[1]); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 	addCatalogFlag(cmd)

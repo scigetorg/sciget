@@ -196,7 +196,7 @@ func newModel(s tuiSettings, containers []container, loadErr error, st tuiState)
 		focus: searchControl, hoverX: -1, hoverY: -1, earlier: st.Log, start: st}
 	m.search = textinput.New()
 	m.search.Prompt = " Search: "
-	m.search.Placeholder = "name, version or category"
+	m.search.Placeholder = "name, version, category or description"
 	m.search.SetStyles(m.th.input)
 	// Ctrl-V would run a clipboard program; the terminal's own paste works.
 	m.search.KeyMap.Paste.SetEnabled(false)
