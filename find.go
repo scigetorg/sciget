@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -9,7 +10,7 @@ import (
 )
 
 func newFindCommand() *cobra.Command {
-	var all bool
+	var all, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "find [words...]",
 		Short: "List the containers in the catalogs in use",
@@ -23,6 +24,9 @@ func newFindCommand() *cobra.Command {
 				return err
 			}
 			matches := matchContainers(containers, args, all)
+			if asJSON {
+				return writeContainersJSON(cmd.OutOrStdout(), matches)
+			}
 			if len(matches) == 0 {
 				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "No containers match %q.\n", strings.Join(args, " "))
 				return err
@@ -43,6 +47,7 @@ func newFindCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "include hidden containers and other machines' builds")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the containers as a JSON array")
 	addCatalogFlag(cmd)
 	return cmd
 }
@@ -96,6 +101,46 @@ func writeContainers(w io.Writer, containers []container, terminal bool) error {
 			c.name(), c.catalog, strings.Join(c.categories, ", "), gui, note)
 	}
 	return writeTable(w, terminal, "NAME\tCATALOG\tCATEGORIES\tGUI\tNOTE\n", rows.String())
+}
+
+// jsonContainer is one element of find --json. The README lists its
+// fields as an interface: fields may be added, never renamed or removed.
+type jsonContainer struct {
+	Name        string         `json:"name"`
+	Tool        string         `json:"tool"`
+	Version     string         `json:"version"`
+	Catalog     string         `json:"catalog"`
+	Categories  []string       `json:"categories"`
+	Description string         `json:"description"`
+	Launchers   []jsonLauncher `json:"launchers"`
+	GPU         string         `json:"gpu"`
+	Shadowed    bool           `json:"shadowed"`
+	Hidden      bool           `json:"hidden"`
+}
+
+// jsonLauncher is a graphical entry of a jsonContainer. Args are the words
+// after "sciget exec --catalog <catalog> -- <name>", as the TUI runs them.
+type jsonLauncher struct {
+	Label string   `json:"label"`
+	Args  []string `json:"args"`
+}
+
+// writeContainersJSON prints containers as one JSON array on one line.
+// Empty lists are written as [], never null.
+func writeContainersJSON(w io.Writer, containers []container) error {
+	list := make([]jsonContainer, 0, len(containers))
+	for _, c := range containers {
+		j := jsonContainer{Name: c.name(), Tool: c.tool, Version: c.version, Catalog: c.catalog,
+			Categories: append([]string{}, c.categories...), Description: c.description,
+			Launchers: make([]jsonLauncher, 0, len(c.entries)), GPU: c.gpu, Shadowed: c.shadowed, Hidden: c.hidden}
+		for _, e := range c.entries {
+			j.Launchers = append(j.Launchers, jsonLauncher{Label: e.label, Args: strings.Fields(e.exec)})
+		}
+		list = append(list, j)
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(list)
 }
 
 // completeNames suggests container names in two stages: without a "/", tool

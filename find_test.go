@@ -13,7 +13,8 @@ import (
 var testContainers = []container{
 	{tool: "afni", version: "21.2.00", buildDate: "20210714", categories: []string{"functional imaging"},
 		catalog: "neuro"},
-	{tool: "freesurfer", version: "7.4.1", buildDate: "20230101", catalog: "neuro"},
+	{tool: "freesurfer", version: "7.4.1", buildDate: "20230101", catalog: "neuro",
+		description: "Cortical surface reconstruction."},
 	{tool: "fsl", version: "6.0.3", buildDate: "20200905", graphical: true,
 		categories: []string{"image registration", "functional imaging"}, catalog: "neuro"},
 	{tool: "fsl", version: "6.0.3", buildDate: "20240101", catalog: "mylab", shadowed: true},
@@ -39,6 +40,7 @@ func TestMatchContainers(t *testing.T) {
 			want: []string{"afni/21.2.00", "fsl/6.0.3"}},
 		{name: "name and category together", words: []string{"fsl", "registration"},
 			want: []string{"fsl/6.0.3"}},
+		{name: "a description matches", words: []string{"surface"}, want: []string{"freesurfer/7.4.1"}},
 	}
 
 	for _, tt := range tests {
@@ -78,6 +80,39 @@ func TestWriteContainers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
 			if err := writeContainers(&out, rows, tt.terminal); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tt.want {
+				t.Errorf("output =\n%s\nwant\n%s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriteContainersJSON(t *testing.T) {
+	tests := []struct {
+		name       string
+		containers []container
+		want       string
+	}{
+		{name: "no containers", want: "[]\n"},
+		{name: "empty fields are empty, never null",
+			containers: []container{{tool: "afni", version: "1", catalog: "neuro"}},
+			want: `[{"name":"afni/1","tool":"afni","version":"1","catalog":"neuro","categories":[],"description":"",` +
+				`"launchers":[],"gpu":"","shadowed":false,"hidden":false}]` + "\n"},
+		{name: "every field set, launcher args split, HTML not escaped",
+			containers: []container{{tool: "fsl", version: "6.0.3", catalog: "neuro", categories: []string{"a", "b"},
+				description: "<FSL> & more", gpu: "cuda", shadowed: true, hidden: true,
+				entries: []entry{{label: "fsleyes", exec: "fsleyes --gui"}, {label: "bet", exec: "bet"}}}},
+			want: `[{"name":"fsl/6.0.3","tool":"fsl","version":"6.0.3","catalog":"neuro","categories":["a","b"],` +
+				`"description":"<FSL> & more","launchers":[{"label":"fsleyes","args":["fsleyes","--gui"]},` +
+				`{"label":"bet","args":["bet"]}],"gpu":"cuda","shadowed":true,"hidden":true}]` + "\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := writeContainersJSON(&out, tt.containers); err != nil {
 				t.Fatal(err)
 			}
 			if got := out.String(); got != tt.want {

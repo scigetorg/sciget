@@ -101,7 +101,7 @@ func TestReadContainerInfo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := containerInfo{name: c.name(), catalog: wantCatalog,
+			want := containerInfo{name: c.name(), catalog: wantCatalog, description: "(none)",
 				build: "20200905 (fsl_6.0.3_20200905)", categories: wantCategories,
 				licence: "Apache-2.0, MIT", doi: "https://doi.org/1, https://doi.org/2", gui: "yes", location: wantLocation}
 			if got != want {

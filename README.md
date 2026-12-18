@@ -71,6 +71,10 @@ keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 `sciget catalog add <name> <url>` adds one catalog per key, named
 `<name>-<key>`. Running it again adds only keys new to the file.
 
+In a container catalog's apps list, a tool may have a `description` (a
+string). `info` shows it and `find` searches it, on one line with spaces
+collapsed and control and format characters removed.
+
 A catalog name can be almost any text: it must not start with "." or "-",
 start or end with a space, or have "/", "\\", "..", ":" or a control
 character, and two names may not differ only in case.
@@ -173,7 +177,7 @@ turns that off. An entry with neither is shown on every machine.
 | `sciget` or `sciget ui` | Browse and launch containers in a full-screen interface |
 | `sciget catalog [add\|remove\|use\|unuse\|list]` | Manage catalogs; of those in use, the first listing a name for this machine wins |
 | `sciget refresh` | Download the latest catalogs in use; other sciget commands wait while it writes, and a catalog it could not finish writing is refused ("not fully refreshed") until the next refresh |
-| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds) |
+| `sciget find [words...]` | List the containers in the catalogs in use (`--all` includes hidden ones and other machines' builds; `--json` prints them as JSON, see Find as JSON) |
 | `sciget info <tool/version>` | Show a container's details and where it is |
 | `sciget exec <tool/version> <command> [args...]` | Run a command in a container, or with a module catalog entry's modules loaded |
 | `sciget shell [tool/version...]` | Open your shell with containers' commands, as a session (see Sessions); one module catalog entry opens bash with its modules loaded |
@@ -188,6 +192,32 @@ turns that off. An entry with neither is shown on every machine.
 | `--system` (on `catalog add/remove/use/unuse` and `config set/unset`) | Change the system files in `/etc/sciget` for every user; needs root |
 | `sciget completion <shell>` | Print a shell completion script |
 | `sciget version` | Print the version |
+
+## Find as JSON
+
+`sciget find --json [words...]` prints the containers `find` would list as
+one JSON array on one line; no match prints `[]` and exits 0. On an error it prints
+nothing on stdout, the error on stderr, and exits non-zero. Each element:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | `tool/version`, the name every command takes |
+| `tool`, `version` | string | The two parts of the name |
+| `catalog` | string | The catalog it comes from |
+| `categories` | array of strings | As the catalog lists them |
+| `description` | string | One line, whitespace collapsed; empty when the catalog gives none |
+| `launchers` | array of `{"label", "args"}` | Its graphical programs: a container's visible ones for this machine in key order, a module entry's in catalog order. `args` are the words after `sciget exec --catalog <catalog> -- <name>`, the program first |
+| `gpu` | string | `cuda` when it needs an NVIDIA GPU, otherwise empty |
+| `shadowed` | bool | Another catalog in use wins this name (the first that lists it for this machine), so a command without `--catalog` runs that one. Always false with `--catalog` |
+| `hidden` | bool | Hidden, or for another machine; only with `--all`. Its launchers may not run here |
+
+The order is find's: by tool, then version, oldest first, then catalog
+order. Versions compare by their runs of digits as numbers (6.0.9 before
+6.0.10); the order of versions that compare equal, such as 1.0 and 1.00,
+is not fixed. Every field is always present; an empty value is `""`,
+`false` or `[]`, never `null`. Fields may be added, never renamed or
+removed, in `0.x` minor releases too, so ignore those you do not know;
+`gpu` may gain values. A field of several words will be snake_case.
 
 ## Pulling containers
 

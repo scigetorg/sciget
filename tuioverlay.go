@@ -192,7 +192,7 @@ func helpLines(width int, cli [][2]string) []overlayLine {
 	item := func(key, text string) { add(fmt.Sprintf("%-26s ", key), text) }
 
 	heading("Navigation")
-	item("Type anywhere", "Search by name, version or category")
+	item("Type anywhere", "Search by name, version, category or description")
 	item("Tab, Shift+Tab", "Move between controls")
 	item("Arrow keys", "Move within a list or the buttons")
 	item("Enter or click", "Use the control")
@@ -249,6 +249,7 @@ func (m model) aboutLines(width int) []overlayLine {
 	field("Name", c.name())
 	field("Build", c.buildDate+" ("+c.fileName()+")")
 	field("Catalog", c.catalog)
+	field("Description", c.description)
 	field("Categories", strings.Join(c.categories, ", "))
 	field("Licence", strings.Join(c.licences, ", "))
 	var dois []string
