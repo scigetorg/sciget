@@ -5,9 +5,38 @@ sciget reads catalogs of published containers, fetches each container's image,
 and runs it through Apptainer. It also runs software from module stacks such
 as EESSI (see Module catalogs). One static binary, no root.
 
-> **Status: not yet released.** sciget runs containers on a CVMFS share or
-> downloaded with `sciget pull` from Nectar or S3, and `sciget install` makes
-> modules for them. Downloads from the Quay and GHCR registries are planned.
+> **Status: `v0.x`** (see Versioning). sciget runs containers on a CVMFS
+> share or downloaded with `sciget pull` from Nectar or S3, and
+> `sciget install` makes modules for them. Downloads from the Quay and GHCR
+> registries are planned.
+
+## Install
+
+sciget is one static binary for Linux on x86_64 or arm64. This downloads the
+latest release, checks it against the release's checksums and installs it as
+`~/.local/bin/sciget`; if any step fails, nothing is installed:
+
+```sh
+case $(uname -m) in
+  x86_64) arch=amd64 ;; aarch64) arch=arm64 ;;
+  *) echo "sciget: no build for $(uname -m)" >&2; false ;;
+esac &&
+tmp=$(mktemp -d) && cd "$tmp" &&
+base=https://github.com/scigetorg/sciget/releases/latest/download &&
+curl --proto '=https' --tlsv1.2 -fLO "$base/sciget-linux-$arch" &&
+curl --proto '=https' --tlsv1.2 -fLO "$base/SHA256SUMS" &&
+grep " sciget-linux-$arch\$" SHA256SUMS | sha256sum -c - &&
+install -Dm755 "sciget-linux-$arch" ~/.local/bin/sciget
+```
+
+`~/.local/bin` must be on your `PATH`. To check that the binary was built by
+this repository's release workflow, run this in the same shell, which is now
+in the download folder:
+
+```sh
+gh attestation verify "sciget-linux-$arch" -R scigetorg/sciget \
+    --signer-workflow scigetorg/sciget/.github/workflows/release.yml
+```
 
 ## Building
 
@@ -15,6 +44,8 @@ as EESSI (see Module catalogs). One static binary, no root.
 CGO_ENABLED=0 go build   # a static binary
 go test ./...
 ```
+
+A release build sets the version: `go build -ldflags "-X main.version=v0.1.0"`.
 
 ## First run
 
@@ -345,6 +376,36 @@ Users then run the shared containers and load the shared modules with no
 copies. A container the admin has not provided is downloaded into the
 user's own `container_dir`, and `sciget install` writes its module into
 their own `module_dir`.
+
+## Versioning
+
+Releases follow [semantic versioning](https://semver.org). These are the
+public interface; a release that breaks one says so:
+
+- Commands, their arguments and flags, including the hidden
+  `sciget apptainer exec|shell` that installed module wrappers call.
+- Exit codes: sciget's own are 0 (success), 1 (failure) and 2 (usage);
+  `exec` and `shell` exit with the program's or shell's own status.
+- The output of `sciget version` (`sciget <version>`), `sciget config get`,
+  and `find --json` (see Find as JSON).
+- The files sciget keeps between versions: the config file
+  (`$XDG_CONFIG_HOME/sciget/config.json`, `SCIGET_CONFIG`, or `/etc/sciget/`
+  with `--system`) and its keys, `catalogs.json`, module files
+  (`<module_dir>/<catalog>/<tool>/<version>.lua`) and the container store
+  (`container_dir`, `container_layout`).
+- The catalog formats it reads (`schemaVersion` 1 and 2, and domains files),
+  and the variables `SCIGET_CONFIG` and `SCIGET_DISABLE_PROMPT`.
+- The release files: `sciget-linux-amd64`, `sciget-linux-arm64` and
+  `SHA256SUMS`.
+
+Other output and error text, the full-screen interface, `--dry-run` text,
+the cache and sessions' internals may change in any release.
+
+Until `v1.0.0`, a breaking change raises the minor version (`v0.1` to
+`v0.2`), listed under "Breaking" in the release notes, and anything else the
+patch version. `find --json` stays additive even then (see Find as JSON). A version is never reused: a release with a problem is followed by
+a new one, not replaced. Release candidates (`v0.2.0-rc.1`) are marked as
+pre-releases and never offered as the latest.
 
 ## Licence
 
