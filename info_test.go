@@ -110,3 +110,71 @@ func TestReadContainerInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestReadContainerInfoPassEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		catJSON        string
+		appsJSON       string
+		useCatalogArgs string
+		wantPassEnv    string
+	}{
+		{
+			name:        "catalog and container passEnv filtered",
+			catJSON:     `{"schemaVersion": 1, "appJsonUrl": "apps.json", "passEnv": ["PGHOST", "PGPASSWORD", "R_LIBS_USER"]}`,
+			appsJSON:    `{"usagi":{"apps":{"usagi 1.4.3":{"version":"20261220","pass_env":["USAGI_INDEX_DIR","PGHOST"]}}}}`,
+			wantPassEnv: "PGHOST, USAGI_INDEX_DIR (skipped: PGPASSWORD, R_LIBS_USER)",
+		},
+		{
+			name:           "disabled by use_catalog_args",
+			catJSON:        `{"schemaVersion": 1, "appJsonUrl": "apps.json", "passEnv": ["PGHOST"]}`,
+			appsJSON:       `{"usagi":{"apps":{"usagi 1.4.3":{"version":"20261220","pass_env":["USAGI_INDEX_DIR"]}}}}`,
+			useCatalogArgs: "false",
+			wantPassEnv:    "PGHOST, USAGI_INDEX_DIR (disabled by use_catalog_args)",
+		},
+		{
+			name:           "disabled and skipped together",
+			catJSON:        `{"schemaVersion": 1, "appJsonUrl": "apps.json", "passEnv": ["PGHOST", "PGPASSWORD"]}`,
+			appsJSON:       `{"usagi":{"apps":{"usagi 1.4.3":{"version":"20261220"}}}}`,
+			useCatalogArgs: "false",
+			wantPassEnv:    "PGHOST (disabled by use_catalog_args; skipped: PGPASSWORD)",
+		},
+		{
+			name:        "only disallowed names reports skipped",
+			catJSON:     `{"schemaVersion": 1, "appJsonUrl": "apps.json", "passEnv": ["PGPASSWORD", "LD_PRELOAD"]}`,
+			appsJSON:    `{"usagi":{"apps":{"usagi 1.4.3":{"version":"20261220"}}}}`,
+			wantPassEnv: "(none; skipped: PGPASSWORD, LD_PRELOAD)",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, cat, _ := localCatalog(t)
+			cfg, err := readConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.useCatalogArgs != "" {
+				if err := cfg.set("use_catalog_args", tt.useCatalogArgs); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cacheDir, _, err := cfg.get("cache_dir")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := cat.dir(cacheDir)
+			if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(tt.catJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(tt.appsJSON), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readContainerInfo("", "usagi/1.4.3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.passEnv != tt.wantPassEnv {
+				t.Errorf("passEnv = %q, want %q", got.passEnv, tt.wantPassEnv)
+			}
+		})
+	}
+}

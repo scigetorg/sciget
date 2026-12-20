@@ -95,16 +95,54 @@ serve its containers. The file's name does not matter.
 | `schemaVersion` | yes | 1; 2 for a module catalog (see Module catalogs) |
 | `appJsonUrl` | no | The apps list: a URL, or relative to this file. Without it the catalog is empty until a later `sciget refresh` finds one |
 | `downloadUrls` | no | Mirrors for the containers, tried in order; each https with `{file}` once. Without them, containers come only from a share (`--dir`) |
+| `passEnv` | no | Host environment variable names to forward through `--cleanenv` for containers in this catalog (schemaVersion 1 only; see Environment forwarding) |
 | `title`, `description` | no | Shown in a later release |
 
 Other keys are ignored. A **domains file** holds several catalogs under
 keys, `{"schemaVersion": 1, "domains": {"neuroimaging": {...}, ...}}`;
 `sciget catalog add <name> <url>` adds one catalog per key, named
-`<name>-<key>`. Running it again adds only keys new to the file.
+`<name>-<key>`. Running it again adds only keys new to the file (then run
+`sciget refresh` to download them). `catalog add` and `refresh` both validate
+`catalog.json` (including `passEnv`), while `refresh` validates `apps.json`
+(including `pass_env`).
 
 In a container catalog's apps list, a tool may have a `description` (a
 string). `info` shows it and `find` searches it, on one line with spaces
-collapsed and control and format characters removed.
+collapsed and control and format characters removed. An entry in `apps.json`
+may also list `pass_env` (an array of environment variable names; all entries
+of a container version must agree as a set).
+
+### Environment forwarding
+
+Containers run with Apptainer's `--cleanenv`, forwarding only non-empty
+variables listed in `apptainer_pass_env` (default `["DISPLAY"]`) plus, when
+`use_catalog_args` is `true`, any allowed names requested by the container's
+catalog (`passEnv`) or entry (`pass_env`). `sciget info` shows a container's
+catalog variables, including any that were skipped or disabled.
+
+- **Safeguards and trust boundary:** Adding a catalog trusts its publisher
+  (container images, `apptainer_args` and `$HOME` access are already in its
+  control). As a safeguard against accidental leakage into `--env` arguments
+  and `--dry-run` output, sciget skips reserved host/runtime variables (such
+  as `PATH`, `LD_*`, `APPTAINER*`, `JAVA_*`, `PYTHON*`, `R_HOME`,
+  `R_DEFAULT_PACKAGES`, `R_LIBS*`, `R_PROFILE*`, `R_ENVIRON*`, `HTTP_PROXY`)
+  and obvious credential names (such as `PGPASSWORD`, `*_PASSWORD`, `*_PASS`,
+  `*_PWD`, `*_SECRET`, `*_TOKEN`, `*_DATABASE_URL`, `*_CONNECTION_STRING`,
+  `*_DSN`) when requested by a catalog. Users and
+  admins can still forward site-specific variables (for example `HTTP_PROXY`
+  or `SSL_CERT_FILE`) via `apptainer_pass_env`, or disable catalog-supplied
+  arguments and variables with `sciget config set use_catalog_args false`.
+- **Database credentials and host paths:** Prefer permission-restricted
+  (`0600`) credential files such as `PGPASSFILE` rather than `PGPASSWORD`.
+  Forwarding a path-valued variable (such as `PGPASSFILE`, `USAGI_INDEX_DIR`,
+  `WHITERABBIT_EXTRA_JDBC_DIR`, `DBT_PROFILES_DIR`, `EUNOMIA_DATA_FOLDER`, or
+  `DATABASECONNECTOR_JAR_FOLDER`) does not bind the path automatically; ensure
+  the path is under `$HOME` or bound via `apptainer_extra_args`, catalog
+  `apptainer_args`, or `APPTAINER_BINDPATH`.
+- **Precedence:** Values forwarded through `--env` override container image
+  defaults and `APPTAINERENV_*`. Command discovery (`sciget install` and
+  sessions) strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides
+  do not pollute cached command lists.
 
 A catalog name can be almost any text: it must not start with "." or "-",
 start or end with a space, or have "/", "\\", "..", ":" or a control

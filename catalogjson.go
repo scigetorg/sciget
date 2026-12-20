@@ -24,6 +24,7 @@ type catalogJSON struct {
 	Description   string   `json:"description"`
 	AppJSONURL    string   `json:"appJsonUrl"`
 	DownloadURLs  []string `json:"downloadUrls"`
+	PassEnv       []string `json:"passEnv"`
 	Init          string   `json:"init"`
 }
 
@@ -46,6 +47,8 @@ func parseCatalogJSON(data []byte) (catalogJSON, error) {
 		return catalogJSON{}, errors.New("a module catalog needs appJsonUrl")
 	case c.SchemaVersion == 2 && len(c.DownloadURLs) > 0:
 		return catalogJSON{}, errors.New("a module catalog has no downloadUrls")
+	case c.SchemaVersion == 2 && len(c.PassEnv) > 0:
+		return catalogJSON{}, errors.New("a module catalog has no passEnv")
 	}
 	if c.Init != "" {
 		if err := checkHostPath(c.Init); err != nil {
@@ -55,6 +58,11 @@ func parseCatalogJSON(data []byte) (catalogJSON, error) {
 	for _, u := range c.DownloadURLs {
 		if err := checkDownloadURL(u); err != nil {
 			return catalogJSON{}, fmt.Errorf("download URL %q %w", u, err)
+		}
+	}
+	for _, name := range c.PassEnv {
+		if err := checkEnvName(name); err != nil {
+			return catalogJSON{}, fmt.Errorf("passEnv %q %w", printable(name), err)
 		}
 	}
 	return c, nil

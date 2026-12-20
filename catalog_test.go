@@ -18,6 +18,7 @@ func TestLoadCatalog(t *testing.T) {
 		want           []string
 		licences, dois []string
 		apptainerArgs  []string
+		passEnv        []string
 		entries        []string // "label:exec" per entry, checked when set
 		description    string
 		published      download
@@ -47,6 +48,20 @@ func TestLoadCatalog(t *testing.T) {
 				"fsl 1":{"version":"1","apptainer_args":["--bind","/dev/fuse"]},
 				"GUI-fsl 1":{"version":"1","apptainer_args":["--bind","/dev/fuse"]}}}}`,
 			want: []string{"fsl/1 fsl_1_1 []"}, apptainerArgs: []string{"--bind", "/dev/fuse"}},
+		{name: "pass_env normalized and agreed as a set across entries", json: `{"whiterabbit":{"apps":{
+				"whiterabbit 1.0.0":{"version":"20261220","pass_env":["WHITERABBIT_HEAP","WHITERABBIT_EXTRA_JDBC_DIR","WHITERABBIT_HEAP"]},
+				"whiteRabbitGUI-whiterabbit 1.0.0":{"version":"20261220","exec":"whiteRabbit","pass_env":["WHITERABBIT_EXTRA_JDBC_DIR","WHITERABBIT_HEAP"]},
+				"hidden-whiterabbit 1.0.0":{"version":"20261220","show_in_applist":false,"pass_env":["WHITERABBIT_HEAP","WHITERABBIT_EXTRA_JDBC_DIR"]}}}}`,
+			want: []string{"whiterabbit/1.0.0 whiterabbit_1.0.0_20261220 [] graphical"}, passEnv: []string{"WHITERABBIT_EXTRA_JDBC_DIR", "WHITERABBIT_HEAP"},
+			entries: []string{"whiteRabbit:whiteRabbit"}},
+		{name: "pass_env disagrees with hidden or other-arch entry", arch: "amd64", json: `{"whiterabbit":{"apps":{
+				"whiterabbit 1.0.0":{"version":"20261220","pass_env":["WHITERABBIT_HEAP"]},
+				"arm-whiterabbit 1.0.0":{"version":"20261220","architecture":"aarch64","pass_env":["WHITERABBIT_EXTRA_JDBC_DIR"]}}}}`,
+			wantErr: "with pass_env"},
+		{name: "pass_env invalid env name", json: `{"usagi":{"apps":{"usagi 1.4.3":{"version":"1","pass_env":["1BAD"]}}}}`,
+			wantErr: `has invalid pass_env "1BAD"`},
+		{name: "pass_env control character", json: `{"usagi":{"apps":{"usagi 1.4.3":{"version":"1","pass_env":["USAGI\u001b[2J"]}}}}`,
+			wantErr: "has a control character"},
 		{name: "size and SHA-256", json: `{"fsl":{"apps":{
 				"fsl 1":{"version":"1","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 				"GUI-fsl 1":{"version":"1","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
@@ -327,6 +342,9 @@ func TestLoadCatalog(t *testing.T) {
 				if !slices.Equal(c.apptainerArgs, tt.apptainerArgs) {
 					t.Errorf("apptainer args = %q, want %q", c.apptainerArgs, tt.apptainerArgs)
 				}
+				if !slices.Equal(c.passEnv, tt.passEnv) {
+					t.Errorf("passEnv = %q, want %q", c.passEnv, tt.passEnv)
+				}
 				s := fmt.Sprintf("%s %s %v", c.name(), c.fileName(), c.categories)
 				if c.graphical {
 					s += " graphical"
@@ -527,5 +545,78 @@ func TestPrintable(t *testing.T) {
 				t.Errorf("printable(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestEntryLabel(t *testing.T) {
+	for _, tt := range []struct {
+		name, key, tool, want string
+	}{
+		{name: "standard GUI suffix", key: "fsleyesGUI-fsl 6.0.3", tool: "fsl", want: "fsleyes"},
+		{name: "space before GUI", key: "napari GUI-napari 0.9.2", tool: "napari", want: "napari"},
+		{name: "hyphenated OMOP GUI label", key: "Rabbit-in-a-HatGUI-whiterabbit 1.0.0", tool: "whiterabbit", want: "Rabbit-in-a-Hat"},
+		{name: "hyphenated webapp label", key: "ohdsi-shinyGUI-ohdsihades 1.23.0", tool: "ohdsihades", want: "ohdsi-shiny"},
+		{name: "hyphenated non-GUI launcher", key: "usagi-build-index-usagi 1.4.3", tool: "usagi", want: "usagi-build-index"},
+		{name: "spaces around GUI before tool", key: "Rabbit-in-a-Hat GUI -whiterabbit 1.0.0", tool: "whiterabbit", want: "Rabbit-in-a-Hat"},
+		{name: "hyphenated tool name", key: "ohdsi-shinyGUI-ohdsi-hades 1.23.0", tool: "ohdsi-hades", want: "ohdsi-shiny"},
+		{name: "architecture suffix in key", key: "usagiGUI-usagi 1.4.3 arm64", tool: "usagi", want: "usagi"},
+		{name: "empty label after GUI removal", key: "GUI-fsl 6.0.3", tool: "fsl", want: ""},
+		{name: "fallback on case mismatch", key: "Rabbit-in-a-HatGUI-WhiteRabbit 1.0.0", tool: "whiterabbit", want: "Rabbit"},
+		{name: "fallback on simple case mismatch", key: "fooGUI-Fsl 1", tool: "fsl", want: "foo"},
+		{name: "key without version falls back to first hyphen", key: "whiteRabbitGUI-whiterabbit", tool: "whiterabbit", want: "whiteRabbit"},
+		{name: "label itself containing tool segment uses last anchor", key: "my-fsl GUI-fsl 6.0.3", tool: "fsl", want: "my-fsl"},
+		{name: "no hyphen in key", key: "usagi 1.4.3", tool: "usagi", want: "usagi 1.4.3"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := entryLabel(tt.key, tt.tool); got != tt.want {
+				t.Errorf("entryLabel(%q, %q) = %q, want %q", tt.key, tt.tool, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadContainersMergesPassEnv(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("SCIGET_CONFIG", filepath.Join(base, "config.json"))
+	cacheDir := filepath.Join(base, "cache")
+	if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{"cache_dir": cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog{Name: "neurodesk-omop", URL: exampleURL("omop"), Use: true}
+	path, err := catalogListPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCatalogList(path, []catalog{cat}, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := cat.dir(cacheDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const catJSON = `{"schemaVersion": 1, "appJsonUrl": "apps.json", "passEnv": ["PGHOST", "WEBAPI_URL"]}`
+	const appsJSON = `{
+		"usagi": {"apps": {"usagi 1.4.3": {"version": "20261220", "pass_env": ["USAGI_INDEX_DIR", "PGHOST"]}}},
+		"dbt": {"apps": {"dbt 1.12.8": {"version": "20261220", "pass_env": ["DBT_PROFILES_DIR"]}}}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "catalog.json"), []byte(catJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(appsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := readContainers("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 2 {
+		t.Fatalf("got %d containers, want 2", len(cs))
+	}
+	// Sorted by tool: dbt, then usagi.
+	if want := []string{"PGHOST", "WEBAPI_URL", "DBT_PROFILES_DIR"}; !slices.Equal(cs[0].passEnv, want) {
+		t.Errorf("dbt passEnv = %q, want %q", cs[0].passEnv, want)
+	}
+	if want := []string{"PGHOST", "WEBAPI_URL", "USAGI_INDEX_DIR"}; !slices.Equal(cs[1].passEnv, want) {
+		t.Errorf("usagi passEnv = %q, want %q", cs[1].passEnv, want)
 	}
 }

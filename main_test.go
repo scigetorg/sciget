@@ -1536,3 +1536,218 @@ func TestExitCode(t *testing.T) {
 		})
 	}
 }
+
+func TestOMOPVREFlow(t *testing.T) {
+	oldArch := hostArch
+	hostArch = "amd64"
+	t.Cleanup(func() { hostArch = oldArch })
+
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	cache := filepath.Join(base, "cache")
+	cfgPath := filepath.Join(base, "config.json")
+	t.Setenv("SCIGET_CONFIG", cfgPath)
+	if err := writeConfig(cfgPath, map[string]string{
+		"cache_dir": cache, "container_dir": store, "apptainer_path": "/bin/sh",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	domainsDir := filepath.Join(base, "repo")
+	neuroApps := `{
+		"fsl": {"categories": ["imaging"], "apps": {"fsl 6.0.3": {"version": "20200905"}}},
+		"rstudio": {"categories": ["ide"], "apps": {"rstudio 2026.11.1": {"version": "20261201"}}}
+	}`
+	omopApps := `{
+		"whiterabbit": {"categories": ["omop", "etl"], "apps": {
+			"whiterabbit 1.0.0": {"version": "20261220", "pass_env": ["WHITERABBIT_HEAP", "WHITERABBIT_EXTRA_JDBC_DIR"]},
+			"whiteRabbitGUI-whiterabbit 1.0.0": {"version": "20261220", "exec": "whiteRabbit", "pass_env": ["WHITERABBIT_EXTRA_JDBC_DIR", "WHITERABBIT_HEAP"]},
+			"Rabbit-in-a-HatGUI-whiterabbit 1.0.0": {"version": "20261220", "exec": "rabbitInAHat", "pass_env": ["WHITERABBIT_HEAP", "WHITERABBIT_EXTRA_JDBC_DIR"]}
+		}},
+		"usagi": {"categories": ["omop", "vocabulary"], "apps": {
+			"usagi 1.4.3": {"version": "20261220", "pass_env": ["USAGI_INDEX_DIR", "USAGI_WORK_DIR", "USAGI_HEAP"]},
+			"usagiGUI-usagi 1.4.3": {"version": "20261220", "exec": "usagi", "pass_env": ["USAGI_HEAP", "USAGI_INDEX_DIR", "USAGI_WORK_DIR"]},
+			"usagi-build-index-usagi 1.4.3": {"version": "20261220", "exec": "usagi-build-index", "pass_env": ["USAGI_INDEX_DIR", "USAGI_WORK_DIR", "USAGI_HEAP"]}
+		}},
+		"ohdsihades": {"categories": ["omop", "analytics"], "apps": {
+			"ohdsihades 1.23.0": {"version": "20261220", "pass_env": ["OHDSI_SHINY_PORT", "OHDSI_SHINY_HOST", "EUNOMIA_DATA_FOLDER", "DATABASECONNECTOR_JAR_FOLDER"]},
+			"ohdsi-shinyGUI-ohdsihades 1.23.0": {"version": "20261220", "exec": "ohdsi-shiny", "pass_env": ["DATABASECONNECTOR_JAR_FOLDER", "EUNOMIA_DATA_FOLDER", "OHDSI_SHINY_HOST", "OHDSI_SHINY_PORT"]}
+		}},
+		"rstudio": {"categories": ["omop", "ide"], "apps": {"rstudio 2026.11.1": {"version": "20261220"}}}
+	}`
+	for rel, body := range map[string]string{
+		"domains.json": `{"schemaVersion": 1, "domains": {
+			"neuroimaging": {"title": "Neuroimaging", "appJsonUrl": "neuroimaging/apps.json"}
+		}}`,
+		"neuroimaging/apps.json": neuroApps,
+		"omop/apps.json":         omopApps,
+	} {
+		p := filepath.Join(domainsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	domainsFile := filepath.Join(domainsDir, "domains.json")
+
+	runOK := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if code := run(args, &out, &errBuf); code != 0 {
+			t.Fatalf("sciget %v exited %d: stderr=%q stdout=%q", args, code, errBuf.String(), out.String())
+		}
+		return out.String()
+	}
+
+	// 1. Add initial domains file (only neuroimaging), then add omop upstream and re-run catalog add + refresh.
+	runOK("catalog", "add", "neurodesk", domainsFile)
+	domainsWithOMOP := `{"schemaVersion": 1, "domains": {
+		"neuroimaging": {"title": "Neuroimaging", "appJsonUrl": "neuroimaging/apps.json"},
+		"omop": {
+			"title": "OMOP",
+			"appJsonUrl": "omop/apps.json",
+			"passEnv": ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSFILE", "WEBAPI_URL", "NEURODESK_WEBAPP_PORT", "PGPASSWORD", "LD_PRELOAD", "R_LIBS_USER"]
+		}
+	}}`
+	if err := os.WriteFile(domainsFile, []byte(domainsWithOMOP), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addOut := runOK("catalog", "add", "--append", "neurodesk", domainsFile)
+	if !strings.Contains(addOut, `Catalog "neurodesk-neuroimaging" already exists with the same settings; nothing to do.`) ||
+		!strings.Contains(addOut, `Catalog "neurodesk-omop" added at the bottom.`) {
+		t.Fatalf("unexpected catalog add output: %q", addOut)
+	}
+	runOK("refresh")
+
+	// 2. Cross-domain precedence: neurodesk-neuroimaging was added first, so it wins rstudio; --catalog selects omop.
+	findRStudio := runOK("find", "rstudio")
+	if !strings.Contains(findRStudio, "rstudio/2026.11.1\tneurodesk-neuroimaging\t") ||
+		!strings.Contains(findRStudio, "rstudio/2026.11.1\tneurodesk-omop\tomop, ide\t\t(shadowed)") {
+		t.Errorf("unexpected rstudio precedence:\n%s", findRStudio)
+	}
+	infoOMOPRStudio := runOK("info", "--catalog", "neurodesk-omop", "rstudio/2026.11.1")
+	if !strings.Contains(infoOMOPRStudio, "Catalog:     neurodesk-omop\n") ||
+		!strings.Contains(infoOMOPRStudio, "Build:       20261220") {
+		t.Errorf("unexpected info --catalog neurodesk-omop rstudio:\n%s", infoOMOPRStudio)
+	}
+
+	// 3. find --json emits preserved hyphenated OMOP GUI launcher labels.
+	findJSON := runOK("find", "--json", "--catalog", "neurodesk-omop")
+	var items []jsonContainer
+	if err := json.Unmarshal([]byte(findJSON), &items); err != nil {
+		t.Fatalf("decoding find --json: %v", err)
+	}
+	launchersByTool := map[string][]string{}
+	for _, item := range items {
+		for _, l := range item.Launchers {
+			launchersByTool[item.Tool] = append(launchersByTool[item.Tool], l.Label)
+		}
+	}
+	if want := []string{"Rabbit-in-a-Hat", "whiteRabbit"}; !slices.Equal(launchersByTool["whiterabbit"], want) {
+		t.Errorf("whiterabbit launchers = %q, want %q", launchersByTool["whiterabbit"], want)
+	}
+	if want := []string{"ohdsi-shiny"}; !slices.Equal(launchersByTool["ohdsihades"], want) {
+		t.Errorf("ohdsihades launchers = %q, want %q", launchersByTool["ohdsihades"], want)
+	}
+	if want := []string{"usagi-build-index", "usagi"}; !slices.Equal(launchersByTool["usagi"], want) {
+		t.Errorf("usagi launchers = %q, want %q", launchersByTool["usagi"], want)
+	}
+
+	// 4. sciget info displays filtered allowed catalog passEnv and notes skipped names.
+	usagiInfo := runOK("info", "usagi/1.4.3")
+	wantPassRow := "Pass env:    PGHOST, PGPORT, PGDATABASE, PGUSER, PGSSLMODE, PGPASSFILE, WEBAPI_URL, NEURODESK_WEBAPP_PORT, USAGI_HEAP, USAGI_INDEX_DIR, USAGI_WORK_DIR (skipped: PGPASSWORD, LD_PRELOAD, R_LIBS_USER)\n"
+	if !strings.Contains(usagiInfo, wantPassRow) {
+		t.Errorf("usagi info missing expected Pass env row:\n%s", usagiInfo)
+	}
+
+	// 5. Stage fake images and test exec & shell --container dry-run env forwarding and isolation.
+	for _, rel := range []string{
+		"fsl_6.0.3_20200905/fsl_6.0.3_20200905.simg",
+		"usagi_1.4.3_20261220/usagi_1.4.3_20261220.simg",
+	} {
+		p := filepath.Join(store, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"DISPLAY", "XAUTHORITY", "TMP", "TMPDIR", "TEMP", "TEMPDIR",
+		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSFILE", "WEBAPI_URL",
+		"NEURODESK_WEBAPP_PORT", "USAGI_INDEX_DIR", "USAGI_WORK_DIR", "USAGI_HEAP",
+		"PGPASSWORD", "LD_PRELOAD", "R_LIBS_USER"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("DISPLAY", ":9")
+	t.Setenv("PGHOST", "db.omop.internal")
+	t.Setenv("PGPASSFILE", "/home/user/.pgpass")
+	t.Setenv("USAGI_INDEX_DIR", "/shared/omop/usagi-index")
+	t.Setenv("PGPASSWORD", "supersecret")
+	t.Setenv("LD_PRELOAD", "/tmp/evil.so")
+	t.Setenv("R_LIBS_USER", "/tmp/rlibs")
+
+	usagiExec := runOK("exec", "--dry-run", "usagi/1.4.3", "usagi")
+	for _, want := range []string{
+		"--env DISPLAY=:9",
+		"--env PGHOST=db.omop.internal",
+		"--env PGPASSFILE=/home/user/.pgpass",
+		"--env USAGI_INDEX_DIR=/shared/omop/usagi-index",
+	} {
+		if !strings.Contains(usagiExec, want) {
+			t.Errorf("usagi exec dry-run missing %q:\n%s", want, usagiExec)
+		}
+	}
+	for _, unwanted := range []string{"PGPASSWORD", "supersecret", "LD_PRELOAD", "R_LIBS_USER", "USAGI_HEAP", "WEBAPI_URL"} {
+		if strings.Contains(usagiExec, unwanted) {
+			t.Errorf("usagi exec dry-run unexpectedly contained %q:\n%s", unwanted, usagiExec)
+		}
+	}
+
+	usagiShell := runOK("shell", "--container", "--dry-run", "usagi/1.4.3")
+	if !strings.Contains(usagiShell, "--env USAGI_INDEX_DIR=/shared/omop/usagi-index") ||
+		!strings.Contains(usagiShell, "--env PGHOST=db.omop.internal") ||
+		strings.Contains(usagiShell, "PGPASSWORD") {
+		t.Errorf("unexpected usagi shell dry-run:\n%s", usagiShell)
+	}
+
+	// Neuroimaging container must NOT receive OMOP variables.
+	fslExec := runOK("exec", "--dry-run", "fsl/6.0.3", "bet")
+	if !strings.Contains(fslExec, "--env DISPLAY=:9") {
+		t.Errorf("fsl exec missing DISPLAY:\n%s", fslExec)
+	}
+	for _, leaked := range []string{"PGHOST", "PGPASSFILE", "USAGI_INDEX_DIR", "PGPASSWORD"} {
+		if strings.Contains(fslExec, leaked) {
+			t.Errorf("fsl exec leaked OMOP env var %q:\n%s", leaked, fslExec)
+		}
+	}
+
+	// Catalog-requested variable with unsafe characters fails closed instead of silently dropping PGHOST.
+	t.Setenv("PGHOST", "db1.omop.internal,db2.omop.internal")
+	var badOut, badErr bytes.Buffer
+	if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &badOut, &badErr); code != 1 ||
+		!strings.Contains(badErr.String(), `cannot pass PGHOST to the container: its value contains ","`) {
+		t.Errorf("bad PGHOST: code=%d stderr=%q, want code 1 with PGHOST error", code, badErr.String())
+	}
+	t.Setenv("PGHOST", "$(id)")
+	badOut.Reset()
+	badErr.Reset()
+	if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &badOut, &badErr); code != 1 ||
+		!strings.Contains(badErr.String(), `cannot pass PGHOST to the container: its value contains "$"`) {
+		t.Errorf("shell PGHOST: code=%d stderr=%q, want code 1 with PGHOST error", code, badErr.String())
+	}
+	t.Setenv("PGHOST", "db.omop.internal")
+
+	// Disabling use_catalog_args stops catalog passEnv forwarding and notes it in info.
+	runOK("config", "set", "use_catalog_args", "false")
+	usagiDisabled := runOK("exec", "--dry-run", "usagi/1.4.3", "usagi")
+	if strings.Contains(usagiDisabled, "PGHOST") || strings.Contains(usagiDisabled, "USAGI_INDEX_DIR") {
+		t.Errorf("use_catalog_args=false still forwarded catalog env:\n%s", usagiDisabled)
+	}
+	usagiDisabledInfo := runOK("info", "usagi/1.4.3")
+	if !strings.Contains(usagiDisabledInfo, "(disabled by use_catalog_args; skipped: PGPASSWORD, LD_PRELOAD, R_LIBS_USER)") {
+		t.Errorf("info did not note disabled use_catalog_args and skipped names:\n%s", usagiDisabledInfo)
+	}
+}

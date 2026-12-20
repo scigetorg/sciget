@@ -379,6 +379,15 @@ func TestApptainerArgs(t *testing.T) {
 			wantErr: `cannot pass DISPLAY to the container: its value contains "\\"`},
 		{name: "display with a double quote", verb: "shell", env: map[string]string{"DISPLAY": `a"b`},
 			wantErr: `cannot pass DISPLAY to the container: its value contains "\""`},
+		{name: "display with a newline", verb: "shell", env: map[string]string{"DISPLAY": "a\nb"},
+			wantErr: `cannot pass DISPLAY to the container: its value has a control character`},
+		{name: "display with a carriage return", verb: "shell", env: map[string]string{"DISPLAY": "a\rb"},
+			wantErr: `cannot pass DISPLAY to the container: its value has a control character`},
+		{name: "display with an escape sequence", verb: "shell", env: map[string]string{"DISPLAY": "a\x1b[31mb"},
+			wantErr: `cannot pass DISPLAY to the container: its value has a control character`},
+		{name: "custom verb args without {env} skip passEnv", verb: "exec", verbArgs: []string{"--cleanenv"},
+			env:  map[string]string{"DISPLAY": ":0"},
+			want: []string{"apptainer", "--silent", "exec", "--cleanenv", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg", "bet", "--help"}},
 		{name: "xauthority file", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "file",
 			want: []string{"apptainer", "--silent", "shell", "--bind", "<xauth>:<xauth>:ro", "--env", "XAUTHORITY=<xauth>", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"}},
 		{name: "xauthority missing", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "missing",
@@ -569,4 +578,109 @@ func TestShellBanner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCatalogPassEnvAllowed(t *testing.T) {
+	allowed := []string{
+		// All 19 OMOP runtime configuration variables
+		"USAGI_INDEX_DIR", "USAGI_WORK_DIR", "USAGI_HEAP",
+		"WHITERABBIT_EXTRA_JDBC_DIR", "WHITERABBIT_HEAP",
+		"DBT_PROFILES_DIR",
+		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSFILE",
+		"WEBAPI_URL", "OHDSI_SHINY_PORT", "OHDSI_SHINY_HOST", "NEURODESK_WEBAPP_PORT",
+		"EUNOMIA_DATA_FOLDER", "DATABASECONNECTOR_JAR_FOLDER", "SYNTHEA_HEAP",
+		// Non-secret variables that must not false-positive
+		"AWS_REGION", "AWS_PROFILE", "DOCKER_HOST", "GITHUB_WORKSPACE",
+		"PATIENT_COUNT", "PATCH_LEVEL", "PATTERN_DIR", "TWO_PASS_MODE",
+	}
+	for _, name := range allowed {
+		if !catalogPassEnvAllowed(name) {
+			t.Errorf("catalogPassEnvAllowed(%q) = false, want true", name)
+		}
+	}
+
+	blocked := []string{
+		// Secrets / credentials (including mixed case)
+		"PGPASSWORD", "pgpassword", "PgPassword", "DB_PASSWORD_PROD", "MY_PASSWD",
+		"DB_PASS", "PG_PASS", "CDM_PWD", "OMOP_DATABASE_URL", "OMOP_DATABASE_URI",
+		"CDM_CONNECTION_STRING", "DB_CONN_STRING", "CDM_DSN", "AWS_ACCESS_KEY_ID",
+		"SSH_PASSPHRASE", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "OHDSI_WEBAPI_TOKEN",
+		"MY_PAT", "PAT", "API_KEY", "OPENAI_API_KEY", "APP_APIKEY", "PRIVATE_KEY", "MY_PRIVATE_KEY",
+		"ACCESS_KEY", "AUTH_KEY", "SESSION_KEY",
+		"CLIENT_SECRET", "DB_CREDENTIALS", "DATABASE_URL", "DATABASE_URI",
+		"MYSQL_PWD", "KUBECONFIG", "NETRC", "KRB5CCNAME",
+		"GOOGLE_APPLICATION_CREDENTIALS", "AUTHORIZATION", "HTTP_COOKIE", "AUTH_BEARER",
+		// Reserved host / runtime / R injection variables
+		"PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "APPTAINER_BIND",
+		"SINGULARITY_BIND", "SCIGET_CONFIG", "BASH_ENV", "JAVA_TOOL_OPTIONS",
+		"_JAVA_OPTIONS", "PYTHONPATH", "HTTP_PROXY", "HTTPS_PROXY", "SSL_CERT_FILE",
+		"XAUTHORITY", "DISPLAY", "TMPDIR",
+		"R_HOME", "R_DEFAULT_PACKAGES",
+		"R_PROFILE", "R_PROFILE_USER", "R_ENVIRON", "R_ENVIRON_USER",
+		"R_LIBS", "R_LIBS_USER", "R_LIBS_SITE", "R_LIBS_EXTRA", "r_libs_user",
+		// Invalid variable names
+		"", "1BAD", "A-B",
+	}
+	for _, name := range blocked {
+		if catalogPassEnvAllowed(name) {
+			t.Errorf("catalogPassEnvAllowed(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestMergeUnique(t *testing.T) {
+	a := []string{"DISPLAY", "PGHOST"}
+	b := []string{"PGHOST", "USAGI_INDEX_DIR", "PGHOST"}
+	got := mergeUnique(a, b)
+	want := []string{"DISPLAY", "PGHOST", "USAGI_INDEX_DIR"}
+	if !slices.Equal(got, want) {
+		t.Errorf("mergeUnique = %q, want %q", got, want)
+	}
+	if !slices.Equal(a, []string{"DISPLAY", "PGHOST"}) || !slices.Equal(b, []string{"PGHOST", "USAGI_INDEX_DIR", "PGHOST"}) {
+		t.Errorf("mergeUnique mutated inputs: %q, %q", a, b)
+	}
+	if got := mergeUnique(nil, []string{}); got != nil {
+		t.Errorf("mergeUnique(empty) = %q, want nil", got)
+	}
+}
+
+func TestReadLaunchSettingsPassEnv(t *testing.T) {
+	c := container{
+		tool: "usagi", version: "1.4.3",
+		passEnv: []string{"PGHOST", "USAGI_INDEX_DIR", "PGPASSWORD", "LD_PRELOAD", "R_LIBS_USER", "PGHOST"},
+	}
+	for _, verb := range []string{"exec", "shell"} {
+		t.Run(verb+" merges allowed catalog passEnv", func(t *testing.T) {
+			cfg := config{overrides: map[string]string{"apptainer_pass_env": `["DISPLAY","PGHOST","DISPLAY"]`}}
+			s, err := readLaunchSettings(cfg, verb, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"DISPLAY", "PGHOST", "USAGI_INDEX_DIR"}
+			if !slices.Equal(s.passEnv, want) {
+				t.Errorf("passEnv = %q, want %q", s.passEnv, want)
+			}
+		})
+		t.Run(verb+" respects use_catalog_args false", func(t *testing.T) {
+			cfg := config{overrides: map[string]string{"use_catalog_args": "false", "apptainer_pass_env": `["DISPLAY","DISPLAY"]`}}
+			s, err := readLaunchSettings(cfg, verb, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"DISPLAY"}
+			if !slices.Equal(s.passEnv, want) {
+				t.Errorf("passEnv = %q, want %q", s.passEnv, want)
+			}
+		})
+	}
+	t.Run("envArgs deduplicates passEnv directly", func(t *testing.T) {
+		t.Setenv("PGHOST", "db.local")
+		got, err := envArgs(launchSettings{passEnv: []string{"PGHOST", "PGHOST"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"--env", "PGHOST=db.local"}; !slices.Equal(got, want) {
+			t.Errorf("envArgs = %q, want %q", got, want)
+		}
+	})
 }

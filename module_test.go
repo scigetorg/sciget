@@ -255,3 +255,50 @@ func TestOutdatedModules(t *testing.T) {
 		})
 	}
 }
+
+func TestOMOPCommandsAndEnv(t *testing.T) {
+	excludes, err := config{}.getList("finder_excludes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	omopCommands := []string{
+		"R", "Rscript", "dbt", "ohdsi-shiny", "rabbitInAHat",
+		"sqlfluff", "synthea", "usagi", "usagi-build-index", "whiteRabbit",
+	}
+	names, skipped := moduleCommands(commandList{Found: omopCommands}, excludes)
+	if len(skipped) != 0 {
+		t.Errorf("unexpected skipped OMOP commands: %q", skipped)
+	}
+	if !reflect.DeepEqual(names, omopCommands) {
+		t.Errorf("OMOP commands = %q, want %q", names, omopCommands)
+	}
+
+	omopEnv := []string{
+		"USAGI_INDEX_DIR=/shared/usagi",
+		"USAGI_WORK_DIR=/tmp/usagi",
+		"USAGI_HEAP=4g",
+		"WHITERABBIT_EXTRA_JDBC_DIR=/shared/jdbc",
+		"WHITERABBIT_HEAP=4g",
+		"DBT_PROFILES_DIR=/shared/dbt",
+		"PGHOST=db.internal",
+		"PGPORT=5432",
+		"PGDATABASE=omop",
+		"PGUSER=researcher",
+		"PGSSLMODE=require",
+		"PGPASSFILE=/home/user/.pgpass",
+		"WEBAPI_URL=https://atlas.example.org/WebAPI",
+		"OHDSI_SHINY_PORT=3838",
+		"OHDSI_SHINY_HOST=127.0.0.1",
+		"NEURODESK_WEBAPP_PORT=8080",
+		"EUNOMIA_DATA_FOLDER=/shared/eunomia",
+		"DATABASECONNECTOR_JAR_FOLDER=/shared/jdbc",
+		"SYNTHEA_HEAP=4g",
+	}
+	settings, skippedEnv := hostSettings(commandList{Env: omopEnv})
+	if len(skippedEnv) != 0 {
+		t.Errorf("unexpected skipped OMOP env settings: %q", skippedEnv)
+	}
+	if !reflect.DeepEqual(settings, omopEnv) {
+		t.Errorf("OMOP hostSettings = %q, want %q", settings, omopEnv)
+	}
+}
