@@ -249,9 +249,120 @@ func readLaunchSettings(cfg config, verb string, c container) (launchSettings, e
 	}
 	if useCatalog {
 		s.catalog = c.apptainerArgs
+		s.passEnv = mergeUnique(s.passEnv, allowedCatalogPassEnv(c.passEnv))
+	} else {
+		s.passEnv = mergeUnique(s.passEnv)
 	}
 	return s, nil
 }
+
+// mergeUnique returns a new slice with the elements of lists in first-seen
+// order, with duplicates removed. It returns nil when lists hold no elements
+// and never mutates its inputs.
+func mergeUnique(lists ...[]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, item := range list {
+			if !seen[item] {
+				seen[item] = true
+				out = append(out, item)
+			}
+		}
+	}
+	return out
+}
+
+// splitCatalogPassEnv splits names from a catalog's passEnv or pass_env into
+// those sciget will forward through --cleanenv and those it skips, each
+// deduplicated in first-seen order. Reserved host/runtime variables and
+// credential-like names are skipped so a catalog cannot inject runtime hooks
+// or accidentally leak secrets into --env.
+func splitCatalogPassEnv(names []string) (allowed, skipped []string) {
+	for _, name := range mergeUnique(names) {
+		if catalogPassEnvAllowed(name) {
+			allowed = append(allowed, name)
+		} else {
+			skipped = append(skipped, name)
+		}
+	}
+	return allowed, skipped
+}
+
+// allowedCatalogPassEnv returns the names from a catalog's passEnv or
+// pass_env that sciget will forward through --cleanenv, deduplicated in order.
+func allowedCatalogPassEnv(names []string) []string {
+	allowed, _ := splitCatalogPassEnv(names)
+	return allowed
+}
+
+// catalogPassEnvAllowed reports whether name may be forwarded from catalog
+// metadata (catalog.json passEnv or apps.json pass_env). checkEnvName is
+// re-checked here as defense in depth for cached or synthetic containers.
+func catalogPassEnvAllowed(name string) bool {
+	return checkEnvName(name) == nil && !reservedCatalogEnvName(name) && !secretEnvName(name)
+}
+
+// reservedCatalogEnvName reports whether name is a host or language-runtime
+// variable that catalog metadata must not forward into containers.
+func reservedCatalogEnvName(name string) bool {
+	upper := strings.ToUpper(name)
+	return reservedEnvName(name) ||
+		slices.Contains(reservedCatalogEnvNames, upper) ||
+		slices.ContainsFunc(reservedCatalogEnvPrefixes, func(p string) bool { return strings.HasPrefix(upper, p) })
+}
+
+var (
+	reservedCatalogEnvNames    = []string{"R_HOME", "R_DEFAULT_PACKAGES"}
+	reservedCatalogEnvPrefixes = []string{"R_LIBS", "R_PROFILE", "R_ENVIRON"}
+)
+
+// secretEnvName reports whether name looks like a credential or secret
+// variable that catalog metadata should not forward via --env. File-path
+// selectors such as PGPASSFILE are intentionally not matched.
+func secretEnvName(name string) bool {
+	upper := strings.ToUpper(name)
+	if slices.Contains(secretEnvExact, upper) {
+		return true
+	}
+	if slices.ContainsFunc(secretEnvSuffixes, func(s string) bool { return strings.HasSuffix(upper, s) }) {
+		return true
+	}
+	if slices.ContainsFunc(secretEnvAnchoredSuffixes, func(s string) bool {
+		return upper == s || strings.HasSuffix(upper, "_"+s)
+	}) {
+		return true
+	}
+	for _, word := range strings.Split(upper, "_") {
+		if slices.Contains(secretEnvWords, word) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	secretEnvExact = []string{
+		"PGPASSWORD", "MYSQL_PWD", "KUBECONFIG", "NETRC",
+		"KRB5CCNAME", "GOOGLE_APPLICATION_CREDENTIALS",
+	}
+	secretEnvSuffixes = []string{
+		"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "SECRETS",
+		"TOKEN", "TOKENS", "APIKEY", "CREDENTIAL", "CREDENTIALS",
+	}
+	secretEnvAnchoredSuffixes = []string{
+		"PASS", "PWD", "DATABASE_URL", "DATABASE_URI",
+		"CONNECTION_STRING", "CONN_STRING", "DSN",
+		"API_KEY", "ACCESS_KEY", "ACCESS_KEY_ID", "SECRET_KEY", "PRIVATE_KEY",
+		"SIGNING_KEY", "ENCRYPTION_KEY", "AUTH_KEY", "SESSION_KEY",
+		"COOKIE", "BEARER", "PAT",
+	}
+	secretEnvWords = []string{
+		"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "SECRETS",
+		"TOKEN", "TOKENS", "APIKEY", "CREDENTIAL", "CREDENTIALS",
+		"COOKIE", "BEARER", "AUTHORIZATION", "PAT",
+	}
+)
 
 // apptainerArgs builds argv for running image with verb: the binary as
 // configured, global arguments, the verb, its arguments with placeholders
@@ -292,7 +403,12 @@ var placeholderArgs = map[string]func(launchSettings) ([]string, error){
 // envArgs passes each non-empty variable in passEnv through --cleanenv.
 func envArgs(s launchSettings) ([]string, error) {
 	var args []string
+	seen := map[string]bool{}
 	for _, name := range s.passEnv {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		value := os.Getenv(name)
 		if value == "" {
 			continue
@@ -354,11 +470,15 @@ func pwdArgs(launchSettings) ([]string, error) {
 	return []string{"--pwd", dir}, nil
 }
 
-// checkEnvValue rejects a value Apptainer would misread in --env: it splits
-// the value on commas and evaluates it in the container.
+// checkEnvValue rejects a value Apptainer would misread in --env (it splits
+// on commas and evaluates the value in the container) or that contains line
+// breaks or control characters.
 func checkEnvValue(name, value string) error {
 	if i := strings.IndexAny(value, ",$`\\\""); i >= 0 {
 		return fmt.Errorf("cannot pass %s to the container: its value contains %q", name, value[i:i+1])
+	}
+	if printable(value) != value {
+		return fmt.Errorf("cannot pass %s to the container: its value has a control character", name)
 	}
 	return nil
 }

@@ -18,9 +18,22 @@ func TestParseCatalogJSON(t *testing.T) {
 		wantErr string
 	}{
 		{name: "full", json: `{"schemaVersion": 1, "title": "Neuro", "description": "d", "appJsonUrl": "apps.json",
-			"downloadUrls": ["https://a.example/{file}", "http://localhost:8080/{file}"]}`,
+			"downloadUrls": ["https://a.example/{file}", "http://localhost:8080/{file}"], "passEnv": ["PGHOST", "WEBAPI_URL"]}`,
 			want: catalogJSON{SchemaVersion: 1, Title: "Neuro", Description: "d", AppJSONURL: "apps.json",
-				DownloadURLs: []string{"https://a.example/{file}", "http://localhost:8080/{file}"}}},
+				DownloadURLs: []string{"https://a.example/{file}", "http://localhost:8080/{file}"},
+				PassEnv:      []string{"PGHOST", "WEBAPI_URL"}}},
+		{name: "passEnv policy-disallowed name still parses", json: `{"schemaVersion": 1, "appJsonUrl": "a", "passEnv": ["PGHOST", "PGPASSWORD"]}`,
+			want: catalogJSON{SchemaVersion: 1, AppJSONURL: "a", PassEnv: []string{"PGHOST", "PGPASSWORD"}}},
+		{name: "passEnv invalid env name", json: `{"schemaVersion": 1, "appJsonUrl": "a", "passEnv": ["1BAD"]}`,
+			wantErr: `passEnv "1BAD" must be an environment variable name`},
+		{name: "passEnv hyphenated name", json: `{"schemaVersion": 1, "appJsonUrl": "a", "passEnv": ["PG-HOST"]}`,
+			wantErr: `passEnv "PG-HOST" must be an environment variable name`},
+		{name: "passEnv control character", json: `{"schemaVersion": 1, "appJsonUrl": "a", "passEnv": ["PG\u001b[31mHOST"]}`,
+			wantErr: `passEnv "PGHOST" must be an environment variable name`},
+		{name: "passEnv wrong type", json: `{"schemaVersion": 1, "appJsonUrl": "a", "passEnv": "PGHOST"}`,
+			wantErr: "cannot unmarshal string"},
+		{name: "module catalog with passEnv", json: `{"schemaVersion": 2, "init": "/i", "appJsonUrl": "a", "passEnv": ["PGHOST"]}`,
+			wantErr: "a module catalog has no passEnv"},
 		{name: "other keys ignored", json: `{"schemaVersion": 1, "appJsonUrl": "a", "downloadUrls": ["https://a.example/{file}"], "registry": "x"}`,
 			want: catalogJSON{SchemaVersion: 1, AppJSONURL: "a", DownloadURLs: []string{"https://a.example/{file}"}}},
 		{name: "no schemaVersion", json: `{"appJsonUrl": "a", "downloadUrls": ["https://a.example/{file}"]}`,
@@ -71,7 +84,8 @@ func TestParseCatalogJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.SchemaVersion != tt.want.SchemaVersion || got.Title != tt.want.Title || got.Description != tt.want.Description ||
-				got.AppJSONURL != tt.want.AppJSONURL || !slices.Equal(got.DownloadURLs, tt.want.DownloadURLs) || got.Init != tt.want.Init {
+				got.AppJSONURL != tt.want.AppJSONURL || !slices.Equal(got.DownloadURLs, tt.want.DownloadURLs) ||
+				!slices.Equal(got.PassEnv, tt.want.PassEnv) || got.Init != tt.want.Init {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})

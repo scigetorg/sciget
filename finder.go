@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -102,10 +103,13 @@ func runFinder(ctx context.Context, cfg config, image string) (commandList, erro
 	if err != nil {
 		return commandList{}, err
 	}
-	// --cleanenv keeps the host's variables out; the image's own are still set.
+	// --cleanenv keeps the host's variables out; cleanFinderEnv also drops
+	// APPTAINERENV_*/SINGULARITYENV_* so host overrides never leak into the
+	// cached command list.
 	args := append(append(append([]string{}, global...), "exec", "--cleanenv"), extra...)
 	args = append(args, image, "/bin/sh", "-c", finderScript)
 	cmd := exec.CommandContext(ctx, apptainerPath, args...)
+	cmd.Env = cleanFinderEnv(os.Environ())
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -116,6 +120,19 @@ func runFinder(ctx context.Context, cfg config, image string) (commandList, erro
 		return commandList{}, err
 	}
 	return parseFinder(string(out))
+}
+
+// cleanFinderEnv returns env without Apptainer/Singularity container-env
+// injection variables, so host overrides cannot alter or pollute the cached
+// command discovery. Other APPTAINER_* runtime variables (such as
+// APPTAINER_CACHEDIR) are preserved.
+func cleanFinderEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(name, "APPTAINERENV_") ||
+			strings.HasPrefix(name, "SINGULARITYENV_") ||
+			slices.Contains([]string{"APPTAINER_ENV", "APPTAINER_ENV_FILE", "SINGULARITY_ENV", "SINGULARITY_ENV_FILE"}, name)
+	})
 }
 
 // parseFinder parses the output of finderScript.

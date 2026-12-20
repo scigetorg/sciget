@@ -11,7 +11,7 @@ import (
 // containerInfo holds the display values for one container, or for a
 // module catalog's entry when module is set.
 type containerInfo struct {
-	name, catalog, description, build, categories, licence, doi, gui, location string
+	name, catalog, description, build, categories, licence, doi, gui, passEnv, location string
 
 	module                   bool
 	modules, init, load, run string
@@ -70,6 +70,27 @@ func readContainerInfo(catalogName, name string) (containerInfo, error) {
 	cfg, err := readConfig()
 	if err != nil {
 		return containerInfo{}, err
+	}
+	useCatalog, err := cfg.getBool("use_catalog_args")
+	if err != nil {
+		return containerInfo{}, err
+	}
+	if allowed, skipped := splitCatalogPassEnv(c.passEnv); len(allowed) > 0 || len(skipped) > 0 {
+		var notes []string
+		if !useCatalog && len(allowed) > 0 {
+			notes = append(notes, "disabled by use_catalog_args")
+		}
+		if len(skipped) > 0 {
+			notes = append(notes, "skipped: "+strings.Join(skipped, ", "))
+		}
+		if len(allowed) > 0 {
+			info.passEnv = strings.Join(allowed, ", ")
+			if len(notes) > 0 {
+				info.passEnv += " (" + strings.Join(notes, "; ") + ")"
+			}
+		} else {
+			info.passEnv = "(none; " + strings.Join(notes, "; ") + ")"
+		}
 	}
 	loc, err := locate(cfg, c)
 	var missing notOnMachineError
@@ -131,7 +152,7 @@ func newInfoCommand() *cobra.Command {
 					{"GPU:", info.gpu}, {"GUI:", info.gui}, {"Init:", info.init}, {"Load:", info.load}, {"Run:", info.run}}...)
 			} else {
 				rows = append(rows, [][2]string{{"Build:", info.build}, {"Categories:", info.categories},
-					{"Licence:", info.licence}, {"DOI:", info.doi}, {"GUI:", info.gui}, {"Location:", info.location}}...)
+					{"Licence:", info.licence}, {"DOI:", info.doi}, {"GUI:", info.gui}, {"Pass env:", info.passEnv}, {"Location:", info.location}}...)
 			}
 			for _, r := range rows {
 				if r[1] == "" { // a module entry's GPU and GUI, when not set

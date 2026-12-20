@@ -16,6 +16,12 @@ func TestSplitDomains(t *testing.T) {
 		{name: "two keys, schemaVersion added",
 			json: `{"schemaVersion": 1, "domains": {"neuro": {"appJsonUrl": "n.json"}, "eeg": {"appJsonUrl": "e.json", "schemaVersion": 7}}}`,
 			want: map[string]string{"neuro": `{"appJsonUrl":"n.json","schemaVersion":1}`, "eeg": `{"appJsonUrl":"e.json","schemaVersion":1}`}},
+		{name: "omop domain preserves passEnv",
+			json: `{"schemaVersion": 1, "domains": {"neuroimaging": {"appJsonUrl": "n.json"}, "omop": {"appJsonUrl": "omop/apps.json", "passEnv": ["PGHOST", "WEBAPI_URL"]}}}`,
+			want: map[string]string{
+				"neuroimaging": `{"appJsonUrl":"n.json","schemaVersion":1}`,
+				"omop":         `{"appJsonUrl":"omop/apps.json","passEnv":["PGHOST","WEBAPI_URL"],"schemaVersion":1}`,
+			}},
 		{name: "a domain's schemaVersion in any case is replaced",
 			json: `{"schemaVersion": 1, "domains": {"m": {"schemaversion": 2, "SCHEMAVERSION": 2, "init": "/i"}}}`,
 			want: map[string]string{"m": `{"init":"/i","schemaVersion":1}`}},

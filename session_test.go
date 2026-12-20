@@ -629,3 +629,34 @@ func TestStartSessionNested(t *testing.T) {
 		t.Error("the inner folder is still there after its shell ended")
 	}
 }
+
+func TestSessionOMOPDeployEnvCollision(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PGHOST", "vre-db.internal")
+	t.Setenv("SCIGET_APPLIED", "0")
+	st := sessionState{Vars: map[string]sessionVar{}, Tools: []sessionTool{
+		{Catalog: "neurodesk-omop", Name: "dbt/1.12.8", Commands: []string{"dbt"}, Settings: []string{"PGHOST=/opt/dbt-default"}},
+		{Catalog: "neurodesk-omop", Name: "ohdsihades/1.23.0", Commands: []string{"ohdsi-shiny"}, Settings: []string{"PGHOST=/opt/hades-default"}},
+	}}
+	if err := rebuildSession(dir, &st, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	// Last-loaded tool wins on collision, while the VRE host value is saved as Base.
+	if v := st.Vars["PGHOST"]; !v.HadBase || v.Base != "vre-db.internal" || v.Applied != "/opt/hades-default" {
+		t.Fatalf("st.Vars[PGHOST] = %+v, want Base=vre-db.internal Applied=/opt/hades-default", v)
+	}
+	// Removing both restores the VRE host value.
+	t.Setenv("PGHOST", "/opt/hades-default")
+	t.Setenv("SCIGET_APPLIED", "1")
+	st.Tools = nil
+	if err := rebuildSession(dir, &st, "/sciget", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "2 PGHOST=vre-db.internal\n") {
+		t.Errorf("env log did not restore VRE PGHOST:\n%s", log)
+	}
+}

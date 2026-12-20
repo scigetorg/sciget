@@ -41,6 +41,8 @@ func TestParseModuleCatalog(t *testing.T) {
 		{name: "no version", json: `[{"name": "a", "modules": ["A/1"]}]`, wantErr: `needs a name and a version`},
 		{name: "a description of several lines becomes one", json: `[{"name": "a", "version": "1", "description": "Line one.\n  Line\ttwo.", "modules": ["A/1"]}]`,
 			want: []string{"a/1 [A/1] Line one. Line two."}},
+		{name: "unknown pass_env field on module entry is ignored", json: `[{"name": "a", "version": "1", "modules": ["A/1"], "pass_env": ["PGHOST"]}]`,
+			want: []string{"a/1 [A/1]"}},
 		{name: "a GPU build", json: `[{"name": "a", "version": "1-cuda", "gpu": "cuda", "modules": ["A/1-CUDA-12"]}]`,
 			want: []string{"a/1-cuda [A/1-CUDA-12] gpu=cuda"}},
 		{name: "an escaped cuda", json: `[{"name": "a", "version": "1", "gpu": "c\u0075da", "modules": ["A/1"]}]`,

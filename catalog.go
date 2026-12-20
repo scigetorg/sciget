@@ -25,6 +25,7 @@ type container struct {
 	licences      []string
 	dois          []string
 	apptainerArgs []string // added to every run; all entries agree
+	passEnv       []string // host variables requested by the catalog and container; all entries agree
 	categories    []string
 	graphical     bool     // some entry has a graphical command
 	hidden        bool     // every entry is hidden, for another machine or by the catalog
@@ -46,7 +47,7 @@ type container struct {
 // entry with a command, or a module entry's launcher.
 type entry struct {
 	key   string // "fsleyesGUI-fsl 6.0.3"; empty for a module entry's launcher
-	label string // "fsleyes", the key before "-" without "GUI" or spaces around it; or a launcher's label
+	label string // "fsleyes", the key before "-<tool> " (else "-") without "GUI" or spaces around it; or a launcher's label
 	exec  string // "fsleyes"
 }
 
@@ -68,6 +69,7 @@ type catalogTool struct {
 // container's build date, not the software version.
 type catalogApp struct {
 	ApptainerArgs []string `json:"apptainer_args"`
+	PassEnv       []string `json:"pass_env"`
 	Architecture  string   `json:"architecture"`
 	Licences      []string `json:"license"`
 	DOI           string   `json:"doi"`
@@ -133,6 +135,7 @@ func readContainers(catalogName string) ([]container, error) {
 		for _, c := range containers {
 			c.catalog = cat.Name
 			c.mirrors = cj.DownloadURLs
+			c.passEnv = mergeUnique(cj.PassEnv, c.passEnv)
 			c.init = cj.Init
 			if c.gpu != "" && !cuda {
 				c.hidden, c.otherMachine = true, true
@@ -343,7 +346,7 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 			// Every string kept is checked here, once, so no output path
 			// can print a terminal escape from a catalog.
 			texts := slices.Concat([]string{tool, key, app.Image, app.BuildDate, app.DOI, app.Exec},
-				t.Categories, app.Licences, app.ApptainerArgs)
+				t.Categories, app.Licences, app.ApptainerArgs, app.PassEnv)
 			if slices.ContainsFunc(texts, func(s string) bool { return printable(s) != s }) {
 				return nil, fmt.Errorf("catalog entry %q of %q has a control character", key, tool)
 			}
@@ -394,11 +397,18 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 				}
 			}
 
+			for _, name := range app.PassEnv {
+				if err := checkEnvName(name); err != nil {
+					return nil, fmt.Errorf("catalog entry %q has invalid pass_env %q: %w", key, name, err)
+				}
+			}
+			passEnv := normalizeEnvNames(app.PassEnv)
+
 			c := byName[tool+"/"+toolVersion]
 			if c == nil {
 				c = &container{tool: tool, version: toolVersion, image: image,
 					buildDate: app.BuildDate, categories: t.Categories, hidden: true, otherMachine: true,
-					apptainerArgs: app.ApptainerArgs, published: published, description: description}
+					apptainerArgs: app.ApptainerArgs, passEnv: passEnv, published: published, description: description}
 				byName[c.name()] = c
 			}
 			if app.BuildDate != c.buildDate {
@@ -408,6 +418,10 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 			if !slices.Equal(app.ApptainerArgs, c.apptainerArgs) {
 				return nil, fmt.Errorf("catalog lists %s with apptainer_args %q and %q",
 					c.name(), c.apptainerArgs, app.ApptainerArgs)
+			}
+			if !slices.Equal(passEnv, c.passEnv) {
+				return nil, fmt.Errorf("catalog lists %s with pass_env %q and %q",
+					c.name(), c.passEnv, passEnv)
 			}
 			if published != c.published {
 				return nil, fmt.Errorf("catalog lists %s with different sizes or SHA-256s", c.name())
@@ -426,8 +440,7 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 			if app.ShowInApplist == nil || *app.ShowInApplist {
 				c.hidden = false
 				if app.Exec != "" {
-					label, _, _ := strings.Cut(key, "-")
-					c.entries = append(c.entries, entry{key: key, label: strings.TrimSpace(strings.TrimSuffix(label, "GUI")), exec: app.Exec})
+					c.entries = append(c.entries, entry{key: key, label: entryLabel(key, tool), exec: app.Exec})
 				}
 			}
 		}
@@ -441,6 +454,32 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 	}
 	slices.SortFunc(containers, compareContainers)
 	return containers, nil
+}
+
+// entryLabel extracts the display label from a catalog entry key such as
+// "fsleyesGUI-fsl 6.0.3" or "Rabbit-in-a-HatGUI-whiterabbit 1.0.0": the part
+// before "-<tool> " (falling back to the first "-"), trimmed of surrounding
+// spaces and a trailing "GUI".
+func entryLabel(key, tool string) string {
+	label := key
+	if i := strings.LastIndex(key, "-"+tool+" "); i >= 0 {
+		label = key[:i]
+	} else {
+		label, _, _ = strings.Cut(key, "-")
+	}
+	label = strings.TrimSpace(label)
+	return strings.TrimSpace(strings.TrimSuffix(label, "GUI"))
+}
+
+// normalizeEnvNames returns a sorted, deduplicated copy of names, or nil when
+// names is empty. It never mutates its input.
+func normalizeEnvNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	out := slices.Clone(names)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // sha256Hex matches a SHA-256 written as lowercase hex.

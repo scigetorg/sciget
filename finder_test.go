@@ -127,3 +127,53 @@ func fakeFinderApptainer(t *testing.T, failing bool) (string, func() int) {
 		return strings.Count(string(data), "run")
 	}
 }
+
+func TestCleanFinderEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"USAGI_INDEX_DIR=/shared/usagi",
+		"APPTAINERENV_DEPLOY_BINS=evil",
+		"APPTAINERENV_PGPASSWORD=secret",
+		"SINGULARITYENV_DEPLOY_ENV_X=1",
+		"APPTAINER_ENV=FOO=bar",
+		"APPTAINER_ENV_FILE=/tmp/env",
+		"SINGULARITY_ENV=BAZ=1",
+		"SINGULARITY_ENV_FILE=/tmp/senv",
+		"APPTAINER_CACHEDIR=/tmp/cache",
+	}
+	orig := append([]string{}, in...)
+	got := cleanFinderEnv(in)
+	want := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"USAGI_INDEX_DIR=/shared/usagi",
+		"APPTAINER_CACHEDIR=/tmp/cache",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("cleanFinderEnv() = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(in, orig) {
+		t.Errorf("cleanFinderEnv mutated input: %q", in)
+	}
+}
+
+func TestRunFinderStripsApptainerEnv(t *testing.T) {
+	t.Setenv("APPTAINERENV_DEPLOY_BINS", "poisoned")
+	t.Setenv("SINGULARITYENV_DEPLOY_ENV_SECRET", "leak")
+	dir := t.TempDir()
+	apptainer := filepath.Join(dir, "apptainer")
+	script := "#!/bin/sh\n" +
+		`if [ -n "${APPTAINERENV_DEPLOY_BINS:-}" ] || [ -n "${SINGULARITYENV_DEPLOY_ENV_SECRET:-}" ]; then` + "\n" +
+		"  echo 'leaked container env' >&2; exit 1\n" +
+		"fi\n" +
+		"echo " + filesMarker + "\n" +
+		"echo " + readmeMarker + "\n"
+	if err := os.WriteFile(apptainer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{overrides: map[string]string{"apptainer_path": apptainer}}
+	if _, err := runFinder(context.Background(), cfg, "/tmp/fake.simg"); err != nil {
+		t.Fatalf("runFinder() error = %v", err)
+	}
+}
