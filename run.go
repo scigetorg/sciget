@@ -273,7 +273,7 @@ func mergeUnique(lists ...[]string) []string {
 	return out
 }
 
-// allowedCatalogPassEnv splits names from a catalog's passEnv or pass_env into
+// splitCatalogPassEnv splits names from a catalog's passEnv or pass_env into
 // those sciget will forward through --cleanenv and those it skips, each
 // deduplicated in first-seen order. Reserved host/runtime variables and
 // credential-like names are skipped so a catalog cannot inject runtime hooks
