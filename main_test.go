@@ -2165,7 +2165,9 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 			t.Errorf("safe semicolon-path JDBC URL missing from dry-run: %q", out.String())
 		}
 
-		// H2 PASSWORD=?demo is filtered while safe H2 properties remain allowed.
+		// H2 PASSWORD=?demo and '?' before ';' JDBC credentials (including comma
+		// values that would otherwise use APPTAINERENV_*) are filtered, while safe
+		// H2 properties with '?' before ';' remain allowed.
 		t.Setenv("PGDATABASE", "jdbc:h2:mem:test;PASSWORD=?h2qpw")
 		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test;USER=sa;CIPHER=AES")
 		t.Setenv("REDIS_ENDPOINT", "")
@@ -2185,6 +2187,81 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "--env 'CUSTOM_ENDPOINT=jdbc:h2:mem:test;USER=sa;CIPHER=AES'") {
 			t.Errorf("safe H2 JDBC URL missing from dry-run: %q", out.String())
+		}
+
+		// '?' before ';' in H2 and SQL Server JDBC URLs, plus percent-encoded
+		// query params after ';', are filtered across both --env and APPTAINERENV_*.
+		t.Setenv("PGDATABASE", "jdbc:h2:mem:test?archive;USER=sa;PASSWORD=h2semipw")
+		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test?archive;USER=sa;PASSWORD=de,mo")
+		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h?archive;user=sa;password=mssqlqsemi")
+		t.Setenv("WEBAPI_URL", "jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("JDBC query-before-semi dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("JDBC query-before-semi dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"h2semipw", "de,mo", "mssqlqsemi", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("JDBC query-before-semi dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES'") {
+			t.Errorf("safe H2 query-before-semi JDBC URL missing from dry-run: %q", out.String())
+		}
+
+		// Percent-encoded password query param after ';' is also filtered.
+		t.Setenv("PGDATABASE", "jdbc:postgresql://host/omop;archive?user=alice&pass%77ord=encsemipw")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("JDBC semi-before-encoded-query dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("JDBC semi-before-encoded-query dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"encsemipw", "PGDATABASE"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("JDBC semi-before-encoded-query dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+
+		// Actual runApptainer also does not receive comma-containing H2
+		// query-before-semi credentials via APPTAINERENV_*.
+		var gotH2Args, gotH2Env []string
+		func() {
+			orig := runApptainer
+			defer func() { runApptainer = orig }()
+			runApptainer = func(path string, args, env []string) error {
+				gotH2Args, gotH2Env = args, env
+				return nil
+			}
+			out.Reset()
+			errBuf.Reset()
+			if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+				t.Fatalf("JDBC query-before-semi exec exited %d: stderr=%q", code, errBuf.String())
+			}
+		}()
+		for _, a := range gotH2Args {
+			for _, leaked := range []string{"encsemipw", "de,mo", "mssqlqsemi", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
+				if strings.Contains(a, leaked) {
+					t.Errorf("JDBC query-before-semi exec args leaked %q in %q", leaked, a)
+				}
+			}
+		}
+		if !slices.Contains(gotH2Args, "WEBAPI_URL=jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES") {
+			t.Errorf("JDBC query-before-semi exec args missing safe WEBAPI_URL: %q", gotH2Args)
+		}
+		for _, kv := range gotH2Env {
+			if strings.HasPrefix(kv, "APPTAINERENV_") || strings.HasPrefix(kv, "SINGULARITYENV_") {
+				for _, leaked := range []string{"encsemipw", "de,mo", "mssqlqsemi", "PGDATABASE=", "CUSTOM_ENDPOINT=", "REDIS_ENDPOINT="} {
+					if strings.Contains(kv, leaked) {
+						t.Errorf("JDBC query-before-semi exec env leaked credential %q", kv)
+					}
+				}
+			}
 		}
 		t.Setenv("PGDATABASE", "")
 

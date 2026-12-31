@@ -612,12 +612,13 @@ func hasURIQueryPasswordParam(query string) bool {
 	return hasURIQueryPasswordParamWithOpts(query, false)
 }
 
-// hasJDBCSubQueryPasswordParam checks a '?' query segment that appears inside
-// an unbraced semicolon-delimited JDBC segment (such as a matrix-parameter URL
-// like jdbc:foo://h/db;opt=1?user=u&password=demo). Unlike top-level
-// hasURIQueryPasswordParam, a malformed percent-escape in a key containing ';'
-// is ignored so a literal '?' followed by '%' in a semicolon property value
-// (e.g. applicationName=foo?100%;user=sa) does not false-positive.
+// hasJDBCSubQueryPasswordParam checks a '?' query segment in a JDBC URL that
+// also contains semicolon-delimited segments (such as a matrix-parameter URL
+// like jdbc:foo://h/db;opt=1?user=u&password=demo, or an H2 URL like
+// jdbc:h2:mem:test?100%;USER=sa). Unlike top-level hasURIQueryPasswordParam,
+// a malformed percent-escape in a key containing ';' is ignored so a literal
+// '?' followed by '%' before ';' (e.g. applicationName=foo?100%;user=sa or
+// jdbc:h2:mem:test?100%;USER=sa) does not false-positive.
 func hasJDBCSubQueryPasswordParam(query string) bool {
 	return hasURIQueryPasswordParamWithOpts(query, true)
 }
@@ -674,21 +675,12 @@ func hasJDBCPasswordParam(value string) bool {
 		isSQLServer := asciiHasPrefixFold(rest, "sqlserver:")
 		q := strings.IndexByte(rest, '?')
 		semi := strings.IndexByte(rest, ';')
-		if isSQLServer {
-			if q >= 0 && (semi < 0 || q < semi) {
-				if hasURIQueryPasswordParam(rest[q+1:]) {
-					return true
-				}
-			}
+		// For SQL Server, a '?' after ';' is scanned inside
+		// hasJDBCSemicolonPasswordParam only when it falls outside {…}
+		// brace-escaped values. For other JDBC drivers (and for any '?'
+		// before ';'), scan the '?' query directly.
+		if q >= 0 && (!isSQLServer || semi < 0 || q < semi) {
 			if semi >= 0 {
-				if hasJDBCSemicolonPasswordParam(rest[semi+1:], true) {
-					return true
-				}
-			}
-			continue
-		}
-		if q >= 0 {
-			if semi >= 0 && semi < q {
 				if hasJDBCSubQueryPasswordParam(rest[q+1:]) {
 					return true
 				}
@@ -696,8 +688,8 @@ func hasJDBCPasswordParam(value string) bool {
 				return true
 			}
 		}
-		if semi >= 0 && (q < 0 || semi < q) {
-			if hasJDBCSemicolonPasswordParam(rest[semi+1:], false) {
+		if semi >= 0 {
+			if hasJDBCSemicolonPasswordParam(rest[semi+1:], isSQLServer) {
 				return true
 			}
 		}
