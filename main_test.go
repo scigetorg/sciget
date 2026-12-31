@@ -2265,6 +2265,82 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		}
 		t.Setenv("PGDATABASE", "")
 
+		// H2 AUTHZPWD credentials (including comma values) are filtered across
+		// --dry-run and both Apptainer and Singularity runApptainer paths, while
+		// empty AUTHZPWD= and PgJDBC '?' query values containing ';password='
+		// remain allowed.
+		t.Setenv("PGDATABASE", "jdbc:h2:mem:test?archive;USER=sa;AUTHREALM=ldap;AUTHZPWD=demo")
+		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test?archive;USER=sa;AUTHREALM=ldap;AUTHZPWD=de,mo")
+		t.Setenv("REDIS_ENDPOINT", "jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD=")
+		t.Setenv("WEBAPI_URL", "jdbc:postgresql://host/db?application_name=a;password=example")
+		for _, runtimeCase := range []struct {
+			name string
+			path string
+		}{
+			{name: "apptainer", path: fakeApptainer},
+			{name: "singularity", path: fakeSingularity},
+		} {
+			setConfig(t, map[string]string{"apptainer_path": runtimeCase.path})
+			out.Reset()
+			errBuf.Reset()
+			if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+				t.Fatalf("%s AUTHZPWD/PgJDBC dry-run exited %d: stderr=%q", runtimeCase.name, code, errBuf.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("%s AUTHZPWD/PgJDBC dry-run stderr = %q, want empty", runtimeCase.name, errBuf.String())
+			}
+			for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE", "CUSTOM_ENDPOINT"} {
+				if strings.Contains(out.String(), leaked) {
+					t.Errorf("%s AUTHZPWD/PgJDBC dry-run leaked %q: stdout=%q", runtimeCase.name, leaked, out.String())
+				}
+			}
+			if !strings.Contains(out.String(), "--env 'REDIS_ENDPOINT=jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD='") {
+				t.Errorf("%s dry-run dropped safe empty AUTHZPWD URL: %q", runtimeCase.name, out.String())
+			}
+			if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:postgresql://host/db?application_name=a;password=example'") {
+				t.Errorf("%s dry-run dropped safe PgJDBC query value containing ';password=': %q", runtimeCase.name, out.String())
+			}
+
+			var gotAuthzArgs, gotAuthzEnv []string
+			func() {
+				orig := runApptainer
+				defer func() { runApptainer = orig }()
+				runApptainer = func(path string, args, env []string) error {
+					gotAuthzArgs, gotAuthzEnv = args, env
+					return nil
+				}
+				out.Reset()
+				errBuf.Reset()
+				if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+					t.Fatalf("%s AUTHZPWD/PgJDBC exec exited %d: stderr=%q", runtimeCase.name, code, errBuf.String())
+				}
+			}()
+			for _, a := range gotAuthzArgs {
+				for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE", "CUSTOM_ENDPOINT"} {
+					if strings.Contains(a, leaked) {
+						t.Errorf("%s AUTHZPWD/PgJDBC exec args leaked %q in %q", runtimeCase.name, leaked, a)
+					}
+				}
+			}
+			if !slices.Contains(gotAuthzArgs, "REDIS_ENDPOINT=jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD=") {
+				t.Errorf("%s AUTHZPWD/PgJDBC exec args missing safe REDIS_ENDPOINT: %q", runtimeCase.name, gotAuthzArgs)
+			}
+			if !slices.Contains(gotAuthzArgs, "WEBAPI_URL=jdbc:postgresql://host/db?application_name=a;password=example") {
+				t.Errorf("%s AUTHZPWD/PgJDBC exec args missing safe WEBAPI_URL: %q", runtimeCase.name, gotAuthzArgs)
+			}
+			for _, kv := range gotAuthzEnv {
+				if strings.HasPrefix(kv, "APPTAINERENV_") || strings.HasPrefix(kv, "SINGULARITYENV_") {
+					for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE=", "CUSTOM_ENDPOINT="} {
+						if strings.Contains(kv, leaked) {
+							t.Errorf("%s AUTHZPWD/PgJDBC exec env leaked credential %q", runtimeCase.name, kv)
+						}
+					}
+				}
+			}
+		}
+		setConfig(t, map[string]string{"apptainer_path": fakeApptainer})
+		t.Setenv("PGDATABASE", "")
+
 		// Safe URL without credentials IS forwarded.
 		t.Setenv("CUSTOM_ENDPOINT", "postgres://u:superpw@h/db")
 		t.Setenv("REDIS_ENDPOINT", "--dsn=redis://:redispw@h:6379/0")

@@ -655,8 +655,10 @@ func hasURIQueryPasswordParamWithOpts(query string, ignoreSemicolonKeyErr bool) 
 // jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret),
 // a '?' query string (e.g. jdbc:postgresql://h/db?user=u&password=p or
 // jdbc:postgresql://h/omop;archive?user=alice&password=p), or Oracle inline
-// user/password@ credentials. Microsoft SQL Server {…} brace escaping (where
-// "}}" escapes '}') is applied only to jdbc:sqlserver: URLs.
+// user/password@ credentials. Strictly '?'/'&' query-string drivers
+// (postgresql:, mysql:, mariadb:) only scan '?' query parameters and never
+// treat ';' as a property delimiter. Microsoft SQL Server {…} brace escaping
+// (where "}}" escapes '}') is applied only to jdbc:sqlserver: URLs.
 func hasJDBCPasswordParam(value string) bool {
 	for offset := 0; ; {
 		i := indexASCIIFold(value[offset:], "jdbc:")
@@ -672,8 +674,14 @@ func hasJDBCPasswordParam(value string) bool {
 		if hasOracleJDBCCredentials(rest) {
 			return true
 		}
-		isSQLServer := asciiHasPrefixFold(rest, "sqlserver:")
 		q := strings.IndexByte(rest, '?')
+		if isJDBCQueryOnlyDriver(rest) {
+			if q >= 0 && hasURIQueryPasswordParam(rest[q+1:]) {
+				return true
+			}
+			continue
+		}
+		isSQLServer := asciiHasPrefixFold(rest, "sqlserver:")
 		semi := strings.IndexByte(rest, ';')
 		// For SQL Server, a '?' after ';' is scanned inside
 		// hasJDBCSemicolonPasswordParam only when it falls outside {…}
@@ -694,6 +702,16 @@ func hasJDBCPasswordParam(value string) bool {
 			}
 		}
 	}
+}
+
+// isJDBCQueryOnlyDriver reports whether rest (the portion of a JDBC URL after
+// "jdbc:") names a driver that parses connection properties strictly from '?'
+// query parameters separated by '&' and never treats ';' as a property
+// delimiter.
+func isJDBCQueryOnlyDriver(rest string) bool {
+	return asciiHasPrefixFold(rest, "postgresql:") ||
+		asciiHasPrefixFold(rest, "mysql:") ||
+		asciiHasPrefixFold(rest, "mariadb:")
 }
 
 // hasJDBCSemicolonPasswordParam scans semicolon-delimited JDBC properties.
@@ -898,7 +916,18 @@ func isPasswordParamName(name string) bool {
 	return asciiEqualFold(name, "password") ||
 		asciiEqualFold(name, "pwd") ||
 		asciiEqualFold(name, "passwd") ||
-		asciiEqualFold(name, "sslpassword")
+		asciiEqualFold(name, "passphrase") ||
+		asciiEqualFold(name, "authzpwd") ||
+		asciiEqualFold(name, "sslpassword") ||
+		asciiEqualFold(name, "sslkeypassword") ||
+		asciiEqualFold(name, "keystorepassword") ||
+		asciiEqualFold(name, "truststorepassword") ||
+		asciiEqualFold(name, "clientcertificatekeypassword") ||
+		asciiEqualFold(name, "trustcertificatekeypassword") ||
+		asciiEqualFold(name, "clientcertificatekeystorepassword") ||
+		asciiEqualFold(name, "trustcertificatekeystorepassword") ||
+		asciiEqualFold(name, "proxypassword") ||
+		asciiEqualFold(name, "proxy_password")
 }
 
 func isASCIIWhitespace(c byte) bool {
