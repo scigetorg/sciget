@@ -89,6 +89,9 @@ func TestWriteModule(t *testing.T) {
 		{name: "shell variables that run code skipped", env: []string{"RANDOM=x", "SECONDS=x", "OPTIND=x", "HISTCMD=x", "COLUMNS=x", "PPID=x", "UID=x", "SHELLOPTS=x", "POSIXLY_CORRECT=x", "BASHOPTS=x", "ZSH_EVAL_CONTEXT=x", "precmd_functions=x", "FSLDIR=/opt/fsl"},
 			wantEnv:     "setenv(\"FSLDIR\", \"/opt/fsl\")\n",
 			wantSkipped: []string{`setting "RANDOM": reserved on the host`, `setting "SECONDS": reserved on the host`, `setting "OPTIND": reserved on the host`, `setting "HISTCMD": reserved on the host`, `setting "COLUMNS": reserved on the host`, `setting "PPID": reserved on the host`, `setting "UID": reserved on the host`, `setting "SHELLOPTS": reserved on the host`, `setting "POSIXLY_CORRECT": reserved on the host`, `setting "BASHOPTS": reserved on the host`, `setting "ZSH_EVAL_CONTEXT": reserved on the host`, `setting "precmd_functions": reserved on the host`}},
+		{name: "CA bundle and glibc tunables skipped", env: []string{"SSL_CERT_DIR=/x", "CURL_CA_BUNDLE=/x", "AWS_CA_BUNDLE=/x", "GLIBC_TUNABLES=glibc.malloc.check=1", "FSLDIR=/opt/fsl"},
+			wantEnv:     "setenv(\"FSLDIR\", \"/opt/fsl\")\n",
+			wantSkipped: []string{`setting "SSL_CERT_DIR": reserved on the host`, `setting "CURL_CA_BUNDLE": reserved on the host`, `setting "AWS_CA_BUNDLE": reserved on the host`, `setting "GLIBC_TUNABLES": reserved on the host`}},
 		{name: "a catalog name with a space, a quote and $( )", catalog: "My Lab's $(id)"},
 	}
 	for _, tt := range tests {
