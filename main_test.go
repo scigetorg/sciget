@@ -2141,6 +2141,51 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:sqlserver://h;applicationName={foo;password=example};user=sa'") {
 			t.Errorf("safe braced JDBC URL missing from dry-run: %q", out.String())
 		}
+
+		// Non-SQL-Server JDBC URLs with ';' before '?' or literal '{}' braces
+		// are filtered, while safe semicolon/query combinations remain allowed.
+		t.Setenv("PGDATABASE", "jdbc:postgresql://host/omop;archive?user=alice&password=pathsemipw")
+		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test;PASSWORD={}")
+		t.Setenv("REDIS_ENDPOINT", "jdbc:h2:mem:test;USER={sa;PASSWORD=h2bracepw}")
+		t.Setenv("WEBAPI_URL", "jdbc:postgresql://host/omop;archive?user=alice")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("non-sqlserver JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("non-sqlserver JDBC dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"pathsemipw", "h2bracepw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("non-sqlserver JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:postgresql://host/omop;archive?user=alice'") {
+			t.Errorf("safe semicolon-path JDBC URL missing from dry-run: %q", out.String())
+		}
+
+		// H2 PASSWORD=?demo is filtered while safe H2 properties remain allowed.
+		t.Setenv("PGDATABASE", "jdbc:h2:mem:test;PASSWORD=?h2qpw")
+		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test;USER=sa;CIPHER=AES")
+		t.Setenv("REDIS_ENDPOINT", "")
+		t.Setenv("WEBAPI_URL", "")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("H2 JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("H2 JDBC dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"h2qpw", "PGDATABASE"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("H2 JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "--env 'CUSTOM_ENDPOINT=jdbc:h2:mem:test;USER=sa;CIPHER=AES'") {
+			t.Errorf("safe H2 JDBC URL missing from dry-run: %q", out.String())
+		}
 		t.Setenv("PGDATABASE", "")
 
 		// Safe URL without credentials IS forwarded.

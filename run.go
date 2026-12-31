@@ -651,10 +651,11 @@ func hasURIQueryPasswordParamWithOpts(query string, ignoreSemicolonKeyErr bool) 
 
 // hasJDBCPasswordParam reports whether a jdbc: connection string contains a
 // non-empty password parameter in either semicolon-delimited properties (e.g.
-// jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret,
-// respecting Microsoft SQL Server {…} brace escaping where "}}" escapes '}'),
-// a '?' query string (e.g. jdbc:postgresql://h/db?user=u&password=p), or
-// Oracle inline user/password@ credentials.
+// jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret),
+// a '?' query string (e.g. jdbc:postgresql://h/db?user=u&password=p or
+// jdbc:postgresql://h/omop;archive?user=alice&password=p), or Oracle inline
+// user/password@ credentials. Microsoft SQL Server {…} brace escaping (where
+// "}}" escapes '}') is applied only to jdbc:sqlserver: URLs.
 func hasJDBCPasswordParam(value string) bool {
 	for offset := 0; ; {
 		i := indexASCIIFold(value[offset:], "jdbc:")
@@ -670,26 +671,46 @@ func hasJDBCPasswordParam(value string) bool {
 		if hasOracleJDBCCredentials(rest) {
 			return true
 		}
+		isSQLServer := asciiHasPrefixFold(rest, "sqlserver:")
 		q := strings.IndexByte(rest, '?')
 		semi := strings.IndexByte(rest, ';')
-		switch {
-		case q >= 0 && (semi < 0 || q < semi):
-			if hasURIQueryPasswordParam(rest[q+1:]) {
+		if isSQLServer {
+			if q >= 0 && (semi < 0 || q < semi) {
+				if hasURIQueryPasswordParam(rest[q+1:]) {
+					return true
+				}
+			}
+			if semi >= 0 {
+				if hasJDBCSemicolonPasswordParam(rest[semi+1:], true) {
+					return true
+				}
+			}
+			continue
+		}
+		if q >= 0 {
+			if semi >= 0 && semi < q {
+				if hasJDBCSubQueryPasswordParam(rest[q+1:]) {
+					return true
+				}
+			} else if hasURIQueryPasswordParam(rest[q+1:]) {
 				return true
 			}
-		case semi >= 0:
-			if hasJDBCSemicolonPasswordParam(rest[semi+1:]) {
+		}
+		if semi >= 0 && (q < 0 || semi < q) {
+			if hasJDBCSemicolonPasswordParam(rest[semi+1:], false) {
 				return true
 			}
 		}
 	}
 }
 
-// hasJDBCSemicolonPasswordParam scans semicolon-delimited JDBC properties
-// respecting Microsoft SQL Server {…} brace escaping (where "}}" inside a
-// braced value represents a literal '}'). Unclosed or malformed braces fail
-// closed by falling back to unbraced ';' scanning.
-func hasJDBCSemicolonPasswordParam(props string) bool {
+// hasJDBCSemicolonPasswordParam scans semicolon-delimited JDBC properties.
+// When braceEscape is true (for jdbc:sqlserver:), it respects Microsoft SQL
+// Server {…} brace escaping (where "}}" inside a braced value represents a
+// literal '}'); unclosed or malformed braces fail closed by falling back to
+// unbraced ';' scanning. For all other JDBC drivers, '{' and '}' are treated
+// as literal characters.
+func hasJDBCSemicolonPasswordParam(props string, braceEscape bool) bool {
 	for pos := 0; pos < len(props); {
 		if props[pos] == ';' {
 			pos++
@@ -699,12 +720,12 @@ func hasJDBCSemicolonPasswordParam(props string) bool {
 		for pos < len(props) && props[pos] != '=' && props[pos] != ';' {
 			pos++
 		}
-		if pos >= len(props) || props[pos] == ';' {
-			if q := strings.IndexByte(props[keyStart:pos], '?'); q >= 0 {
-				if hasJDBCSubQueryPasswordParam(props[keyStart+q+1:]) {
-					return true
-				}
+		if q := strings.IndexByte(props[keyStart:pos], '?'); q >= 0 {
+			if hasJDBCSubQueryPasswordParam(props[keyStart+q+1:]) {
+				return true
 			}
+		}
+		if pos >= len(props) || props[pos] == ';' {
 			if pos < len(props) {
 				pos++
 			}
@@ -714,7 +735,7 @@ func hasJDBCSemicolonPasswordParam(props string) bool {
 		pos++ // consume '='
 		valStart := pos
 
-		if valStart < len(props) && props[valStart] == '{' {
+		if braceEscape && valStart < len(props) && props[valStart] == '{' {
 			if unescaped, end, ok := scanJDBCBracedValue(props[valStart:]); ok {
 				if isPasswordParamName(key) && unescaped != "" {
 					return true
