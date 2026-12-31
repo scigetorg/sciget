@@ -130,7 +130,10 @@ embedded URI-credential filtering inspects runtime values at launch time.
   inherited `APPTAINERENV_<name>` or `SINGULARITYENV_<name>`. `--dry-run`
   prints any such child-process environment overrides as POSIX shell
   assignments before the command (for example
-  `APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer …`).
+  `APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer …`),
+  using `env -u <VAR>` when a conflicting inherited `APPTAINERENV_*` or
+  `SINGULARITYENV_*` variable must be removed so replaying the command
+  reproduces the child environment.
   Shell metacharacters (`$`, `` ` ``, `\`, `"`) and control characters remain
   rejected for both `--env` and `APPTAINERENV_*` because Apptainer evaluates
   injected values inside the container unless `--no-eval` is set.
@@ -149,8 +152,9 @@ embedded URI-credential filtering inspects runtime values at launch time.
   `*_CONNECTION_STRING`, `*_DSN`, including with trailing suffixes such as
   `_PROD`, `_RO`, or digits) when requested by a catalog. As a further
   safeguard at launch time, catalog-requested variables whose runtime value
-  contains embedded URI credentials (`scheme://user:pass@host`) or URI/JDBC
-  `password=`/`pwd=` parameters are skipped silently. Users and admins can
+  contains embedded URI credentials (`scheme://user:pass@host` or
+  omitted-host URIs such as `postgresql://user:pass@/db`) or URI, JDBC, or
+  libpq connection password parameters are skipped silently. Users and admins can
   still forward site-specific variables (for example `HTTP_PROXY` or
   `SSL_CERT_FILE`) via `apptainer_pass_env`, or disable catalog-supplied
   arguments and variables with `sciget config set use_catalog_args false`.

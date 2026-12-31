@@ -1779,7 +1779,7 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 	fakeApptainer := filepath.Join(binDir, "apptainer")
 	fakeSingularity := filepath.Join(binDir, "singularity")
 	const fakeRuntimeScript = "#!/bin/sh\n" +
-		`printf 'APP_PGHOST=%s\nAPP_PGPORT=%s\nAPP_PGOPTIONS=%s\nARGS=%s\n' "${APPTAINERENV_PGHOST-}" "${APPTAINERENV_PGPORT-}" "${APPTAINERENV_PGOPTIONS-}" "$*"` + "\n"
+		`printf 'APP_PGHOST=%s\nSING_PGHOST=%s\nRESOLVED_PGHOST=%s\nAPP_PGPORT=%s\nAPP_PGOPTIONS=%s\nSING_PGOPTIONS=%s\nRESOLVED_PGOPTIONS=%s\nARGS=%s\n' "${APPTAINERENV_PGHOST-UNSET}" "${SINGULARITYENV_PGHOST-UNSET}" "${APPTAINERENV_PGHOST-${SINGULARITYENV_PGHOST-UNSET}}" "${APPTAINERENV_PGPORT-}" "${APPTAINERENV_PGOPTIONS-UNSET}" "${SINGULARITYENV_PGOPTIONS-UNSET}" "${APPTAINERENV_PGOPTIONS-${SINGULARITYENV_PGOPTIONS-UNSET}}" "$*"` + "\n"
 	for _, bin := range []string{fakeApptainer, fakeSingularity} {
 		if err := os.WriteFile(bin, []byte(fakeRuntimeScript), 0o755); err != nil {
 			t.Fatal(err)
@@ -1854,7 +1854,8 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		t.Setenv("APPTAINERENV_OTHER", "keep-app")
 		t.Setenv("SINGULARITYENV_OTHER", "keep-sing")
 
-		// 1. Dry-run emits valid POSIX shell env assignments before the command.
+		// 1. Dry-run emits valid POSIX shell env overrides and unsets conflicting
+		// inherited opposite-prefix variables so replaying matches direct exec.
 		var out, errBuf bytes.Buffer
 		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
 			t.Fatalf("dry-run exited %d: stderr=%q", code, errBuf.String())
@@ -1862,7 +1863,7 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		if errBuf.Len() != 0 {
 			t.Errorf("dry-run stderr = %q, want empty", errBuf.String())
 		}
-		wantPrefix := "APPTAINERENV_PGHOST=db1,db2 APPTAINERENV_PGPORT=5432,5433 APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' " + fakeApptainer + " "
+		wantPrefix := "env -u SINGULARITYENV_PGHOST APPTAINERENV_PGHOST=db1,db2 APPTAINERENV_PGPORT=5432,5433 APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' " + fakeApptainer + " "
 		if !strings.HasPrefix(out.String(), wantPrefix) {
 			t.Errorf("dry-run stdout = %q\nwant prefix %q", out.String(), wantPrefix)
 		}
@@ -1874,12 +1875,15 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 				t.Errorf("dry-run unexpectedly contained %q:\n%s", bad, out.String())
 			}
 		}
-		// Pasting the dry-run line into POSIX sh runs the binary with exact env values.
+		// Pasting the dry-run line into POSIX sh runs the binary with exact env values
+		// and clears conflicting SINGULARITYENV_PGHOST from the inherited environment.
 		if shOut, err := exec.Command("/bin/sh", "-c", strings.TrimSpace(out.String())).Output(); err != nil {
 			t.Fatalf("executing dry-run line in POSIX sh failed: %v", err)
 		} else {
 			for _, want := range []string{
 				"APP_PGHOST=db1,db2\n",
+				"SING_PGHOST=UNSET\n",
+				"RESOLVED_PGHOST=db1,db2\n",
 				"APP_PGPORT=5432,5433\n",
 				"APP_PGOPTIONS=-c search_path=cdm,public\n",
 				"--env PGDATABASE=omop",
@@ -1926,8 +1930,10 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 
 	t.Run("singularity runtime uses SINGULARITYENV_ and strips APPTAINERENV_", func(t *testing.T) {
 		clearEnv(t)
-		setConfig(t, map[string]string{"apptainer_path": fakeSingularity, "apptainer_pass_env": `["PGOPTIONS"]`})
+		setConfig(t, map[string]string{"apptainer_path": fakeSingularity, "apptainer_pass_env": `["PGHOST","PGOPTIONS"]`})
+		t.Setenv("PGHOST", "db1,db2")
 		t.Setenv("PGOPTIONS", "-c search_path=cdm,public")
+		t.Setenv("APPTAINERENV_PGHOST", "stale")
 		t.Setenv("APPTAINERENV_PGOPTIONS", "stale-app")
 		t.Setenv("SINGULARITYENV_PGOPTIONS", "stale-sing")
 
@@ -1935,9 +1941,28 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
 			t.Fatalf("dry-run exited %d: stderr=%q", code, errBuf.String())
 		}
-		wantPrefix := "SINGULARITYENV_PGOPTIONS='-c search_path=cdm,public' " + fakeSingularity + " "
+		wantPrefix := "env -u APPTAINERENV_PGHOST -u APPTAINERENV_PGOPTIONS SINGULARITYENV_PGHOST=db1,db2 SINGULARITYENV_PGOPTIONS='-c search_path=cdm,public' " + fakeSingularity + " "
 		if !strings.HasPrefix(out.String(), wantPrefix) {
 			t.Errorf("singularity dry-run = %q\nwant prefix %q", out.String(), wantPrefix)
+		}
+		// Replaying the dry-run command in the same shell (where APPTAINERENV_PGHOST=stale
+		// is still set) unsets APPTAINERENV_* so a singularity->apptainer symlink resolves
+		// db1,db2 instead of stale.
+		if shOut, err := exec.Command("/bin/sh", "-c", strings.TrimSpace(out.String())).Output(); err != nil {
+			t.Fatalf("executing singularity dry-run line in POSIX sh failed: %v", err)
+		} else {
+			for _, want := range []string{
+				"APP_PGHOST=UNSET\n",
+				"SING_PGHOST=db1,db2\n",
+				"RESOLVED_PGHOST=db1,db2\n",
+				"APP_PGOPTIONS=UNSET\n",
+				"SING_PGOPTIONS=-c search_path=cdm,public\n",
+				"RESOLVED_PGOPTIONS=-c search_path=cdm,public\n",
+			} {
+				if !strings.Contains(string(shOut), want) {
+					t.Errorf("POSIX sh singularity dry-run output missing %q:\n%s", want, shOut)
+				}
+			}
 		}
 
 		var gotEnv []string
@@ -1952,11 +1977,14 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
 			t.Fatalf("exec exited %d: stderr=%q", code, errBuf.String())
 		}
-		if !slices.Contains(gotEnv, "SINGULARITYENV_PGOPTIONS=-c search_path=cdm,public") {
-			t.Errorf("singularity exec env missing SINGULARITYENV_PGOPTIONS")
+		if !slices.Contains(gotEnv, "SINGULARITYENV_PGHOST=db1,db2") ||
+			!slices.Contains(gotEnv, "SINGULARITYENV_PGOPTIONS=-c search_path=cdm,public") {
+			t.Errorf("singularity exec env missing expected SINGULARITYENV_ entries")
 		}
 		for _, kv := range gotEnv {
-			if strings.HasPrefix(kv, "APPTAINERENV_PGOPTIONS=") || kv == "SINGULARITYENV_PGOPTIONS=stale-sing" {
+			if strings.HasPrefix(kv, "APPTAINERENV_PGHOST=") ||
+				strings.HasPrefix(kv, "APPTAINERENV_PGOPTIONS=") ||
+				kv == "SINGULARITYENV_PGOPTIONS=stale-sing" {
 				t.Errorf("singularity exec env retained conflicting entry %q", kv)
 			}
 		}
@@ -2070,6 +2098,27 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=https://example.org/reset?password_policy=strict'") {
 			t.Errorf("safe password_policy URL missing from dry-run: %q", out.String())
 		}
+
+		// Omitted-host libpq URI, percent-encoded query param, semicolon password,
+		// and libpq conninfo password on catalog-sourced vars are also skipped silently.
+		t.Setenv("PGDATABASE", "postgresql://alice:de,mo@/omop")
+		t.Setenv("CUSTOM_ENDPOINT", "postgresql://db/omop?pass%77ord=encpw")
+		t.Setenv("REDIS_ENDPOINT", "postgresql://db/omop?password=;semipw")
+		t.Setenv("WEBAPI_URL", "host=db.internal password=';conninfopw'")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("libpq credential dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("libpq credential dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"de,mo", "encpw", "semipw", "conninfopw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT", "WEBAPI_URL"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("libpq credential dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		t.Setenv("PGDATABASE", "")
 
 		// Safe URL without credentials IS forwarded.
 		t.Setenv("CUSTOM_ENDPOINT", "postgres://u:superpw@h/db")

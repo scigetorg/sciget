@@ -631,10 +631,28 @@ func TestEnvForwardPrefixAndApply(t *testing.T) {
 		t.Errorf("applyApptainerEnv(nil) = %q, want %q", gotEmpty, base)
 	}
 
-	gotLine := formatDryRunCommand("/usr/bin/apptainer", []string{"apptainer", "exec", "/s/a.simg", "env"}, vars)
+	gotLine := formatDryRunCommand(nil, "/usr/bin/apptainer", []string{"apptainer", "exec", "/s/a.simg", "env"}, vars)
 	wantLine := "APPTAINERENV_PGHOST=db1,db2 APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer exec /s/a.simg env"
 	if gotLine != wantLine {
-		t.Errorf("formatDryRunCommand() = %q\nwant %q", gotLine, wantLine)
+		t.Errorf("formatDryRunCommand(no conflict) = %q\nwant %q", gotLine, wantLine)
+	}
+
+	gotConflictApp := formatDryRunCommand(base, "/usr/bin/apptainer", []string{"apptainer", "exec", "/s/a.simg", "env"}, vars)
+	wantConflictApp := "env -u SINGULARITYENV_PGHOST APPTAINERENV_PGHOST=db1,db2 APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer exec /s/a.simg env"
+	if gotConflictApp != wantConflictApp {
+		t.Errorf("formatDryRunCommand(apptainer conflict) = %q\nwant %q", gotConflictApp, wantConflictApp)
+	}
+
+	gotConflictSing := formatDryRunCommand(base, "/usr/bin/singularity", []string{"singularity", "exec", "/s/a.simg", "env"}, vars)
+	wantConflictSing := "env -u APPTAINERENV_PGHOST SINGULARITYENV_PGHOST=db1,db2 SINGULARITYENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/singularity exec /s/a.simg env"
+	if gotConflictSing != wantConflictSing {
+		t.Errorf("formatDryRunCommand(singularity conflict) = %q\nwant %q", gotConflictSing, wantConflictSing)
+	}
+
+	// Same-prefix inherited env without opposite-prefix conflict needs no env -u.
+	gotSamePrefixOnly := formatDryRunCommand([]string{"APPTAINERENV_PGHOST=old_app"}, "/usr/bin/apptainer", []string{"apptainer", "exec", "/s/a.simg", "env"}, vars)
+	if gotSamePrefixOnly != wantLine {
+		t.Errorf("formatDryRunCommand(same-prefix only) = %q\nwant %q", gotSamePrefixOnly, wantLine)
 	}
 }
 
@@ -830,6 +848,40 @@ func TestHasURICredentials(t *testing.T) {
 		"postgres://h/db?password=p",
 		"postgres://h/db?user=u&PWD=p",
 		"https://example.org/login?password=&pwd=secret",
+		// Omitted-host URIs (valid in libpq for local sockets / host= query)
+		"postgresql://alice:de,mo@/omop",
+		"postgres://alice:secret@",
+		"postgresql://alice:secret@?host=/var/run/postgresql",
+		"postgresql://:secret@/omop",
+		"postgresql://alice:p@ss@/omop",
+		"postgresql://alice:de,mo@:5432/omop",
+		"https://u:p@",
+		// Percent-encoded URI query parameter names and passwords with ';'
+		"postgresql://db/omop?pass%77ord=demo",
+		"postgresql://db/omop?%70assword=demo",
+		"postgresql://db/omop?%50%41%53%53%57%4F%52%44=demo",
+		"postgresql://db/omop?user=alice&%70%77%64=secret",
+		"postgresql://db/omop?ssl%70assword=keypw",
+		"postgresql://db/omop?password=;demo",
+		"postgresql://db/omop?password=a;b",
+		"postgresql://db/omop?password=;&user=alice",
+		"postgresql://db/omop?password=%3Bdemo",
+		"postgresql://db/omop?foo=100%&password=demo",
+		"postgresql://db/omop?password=100%secret",
+		"postgresql://db/omop?pass%ZZord=demo",
+		"postgresql:///omop?password=;demo",
+		"postgresql://?pass%77ord=de,mo",
+		"jdbc:postgresql://h/db?user=u&password=;demo",
+		"jdbc:postgresql://h/db?user=u&pass%77ord=demo",
+		"jdbc:h2:mem:test?pass%77ord=demo",
+		// libpq keyword=value conninfo forms
+		"password=;demo",
+		"password=';demo'",
+		"host=db.internal dbname=omop user=alice password=;demo",
+		"host=db.internal dbname=omop password=';demo'",
+		"host=db.internal password = 'a b;c'",
+		"host=db.internal password='a\\'b'",
+		"host=db.internal sslpassword=keypw",
 	}
 	for _, value := range withCreds {
 		if !hasURICredentials(value) {
@@ -843,12 +895,21 @@ func TestHasURICredentials(t *testing.T) {
 		"https://example.org:8443/path?email=alice@example.org",
 		"https://example.org:8443/path#user:pass@host",
 		"https://example.org/reset?password_policy=strict",
+		"https://example.org/reset?pass%77ord_policy=strict",
+		"https://example.org/search?q=100%",
 		"https://example.org/login?password=",
+		"https://example.org/login?pass%77ord=",
 		"https://example.org/login?password=&user=alice",
 		"jdbc:sqlserver://h:1433;password=;user=sa",
 		"https://example.org/login?password=#frag",
 		"https://example.org/login?password= --other",
 		"https://user@example.org:8443/path",
+		"postgresql://alice@/omop",
+		"postgresql://:@/omop",
+		"postgresql://db/omop?passfile=/home/user/.pgpass",
+		"host=db.internal dbname=omop options='-c search_path=cdm,public'",
+		"host=db.internal dbname=omop password=''",
+		"host=db.internal dbname=omop passfile=/home/user/.pgpass",
 		"https://example.org:8443 --email alice@example.org",
 		"https://a.example.org:8443,https://b.example.org:9443",
 		"https://[::1]:8443/path",
@@ -859,7 +920,6 @@ func TestHasURICredentials(t *testing.T) {
 		"://u:p@h",
 		"123://u:p@h",
 		"https://:@example.org/path",
-		"https://u:p@",
 	}
 	for _, value := range safe {
 		if hasURICredentials(value) {

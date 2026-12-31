@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -531,8 +532,10 @@ func envArgs(s launchSettings) ([]string, []envVar, error) {
 }
 
 // hasURICredentials reports whether value contains a URI with an embedded
-// credential in its authority (scheme://user:pass@host) or a URI/JDBC
-// password query/connection parameter ([?&;]password= or [?&;]pwd=).
+// credential in its authority (including omitted-host URIs such as
+// postgresql://user:pass@/db), a URI query password parameter (including
+// percent-encoded parameter names and passwords containing ';'), a JDBC
+// connection password parameter, or a libpq key=value conninfo password.
 func hasURICredentials(value string) bool {
 	for offset := 0; ; {
 		i := strings.Index(value[offset:], "://")
@@ -547,50 +550,194 @@ func hasURICredentials(value string) bool {
 		rest := value[offset:]
 		// Authority stops at path/query/fragment delimiters, whitespace,
 		// or the start of another URI.
-		if end := strings.IndexAny(rest, "/?# \t\r\n"); end >= 0 {
-			rest = rest[:end]
+		auth := rest
+		if end := strings.IndexAny(auth, "/?# \t\r\n"); end >= 0 {
+			auth = auth[:end]
 		}
-		if next := strings.Index(rest, "://"); next >= 0 {
-			rest = rest[:next]
+		if next := strings.Index(auth, "://"); next >= 0 {
+			auth = auth[:next]
 		}
-		at := strings.LastIndexByte(rest, '@')
-		if at <= 0 || at == len(rest)-1 {
-			continue
+		if at := strings.LastIndexByte(auth, '@'); at > 0 {
+			userinfo := auth[:at]
+			if len(userinfo) > 1 && strings.ContainsRune(userinfo, ':') {
+				return true
+			}
 		}
-		userinfo := rest[:at]
-		if len(userinfo) > 1 && strings.ContainsRune(userinfo, ':') {
-			return true
+		// URI query string runs from '?' to '#' or whitespace.
+		uriEnd := len(rest)
+		if end := strings.IndexAny(rest, "# \t\r\n"); end >= 0 {
+			uriEnd = end
+		}
+		if q := strings.IndexByte(rest[:uriEnd], '?'); q >= 0 {
+			if hasURIQueryPasswordParam(rest[q+1 : uriEnd]) {
+				return true
+			}
 		}
 	}
-	return hasURIPasswordParam(value)
+	return hasJDBCPasswordParam(value) || hasConninfoPasswordParam(value)
 }
 
-// hasURIPasswordParam reports whether a URI or JDBC connection string
-// contains a non-empty password= or pwd= parameter after ?, &, or ;.
-func hasURIPasswordParam(value string) bool {
-	lower := strings.ToLower(value)
-	if !strings.Contains(lower, "://") && !strings.Contains(lower, "jdbc:") {
-		return false
-	}
-	for i := 0; i < len(lower); i++ {
-		if lower[i] != '?' && lower[i] != '&' && lower[i] != ';' {
+// hasURIQueryPasswordParam reports whether a URI query string (split on '&'
+// per RFC 3986 and libpq URI syntax, so ';' is preserved inside password
+// values) contains a non-empty password parameter. Parameter names and values
+// are percent-decoded per RFC 3986; malformed percent-encoding in a parameter
+// name with a non-empty value is flagged conservatively.
+func hasURIQueryPasswordParam(query string) bool {
+	for _, part := range strings.Split(query, "&") {
+		rawKey, rawVal, hasEq := strings.Cut(part, "=")
+		if !hasEq || rawVal == "" {
 			continue
 		}
-		rest := lower[i+1:]
-		var after string
-		switch {
-		case strings.HasPrefix(rest, "password="):
-			after = rest[len("password="):]
-		case strings.HasPrefix(rest, "pwd="):
-			after = rest[len("pwd="):]
-		default:
+		key, err := url.PathUnescape(rawKey)
+		if err != nil {
+			// Conservatively treat a malformed percent-escape in a parameter
+			// name with a non-empty value as potentially hiding a password.
+			return true
+		}
+		if !isPasswordParamName(key) {
 			continue
 		}
-		if len(after) > 0 && !strings.ContainsRune("&;# \t\r\n", rune(after[0])) {
+		// Any non-empty raw value (including malformed percent-escapes such
+		// as "100%secret") is treated as a non-empty password.
+		if decodedVal, err := url.PathUnescape(rawVal); err != nil || decodedVal != "" {
 			return true
 		}
 	}
 	return false
+}
+
+// hasJDBCPasswordParam reports whether a jdbc: connection string contains a
+// non-empty password parameter in either semicolon-delimited properties (e.g.
+// jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret)
+// or a '?' query string (for JDBC forms without "://").
+func hasJDBCPasswordParam(value string) bool {
+	lower := strings.ToLower(value)
+	for offset := 0; ; {
+		i := strings.Index(lower[offset:], "jdbc:")
+		if i < 0 {
+			return false
+		}
+		start := offset + i + len("jdbc:")
+		offset = start
+		rest := value[start:]
+		if end := strings.IndexAny(rest, "# \t\r\n"); end >= 0 {
+			rest = rest[:end]
+		}
+		beforeQuery, query, hasQuery := strings.Cut(rest, "?")
+		if hasQuery && hasURIQueryPasswordParam(query) {
+			return true
+		}
+		if semi := strings.IndexByte(beforeQuery, ';'); semi >= 0 {
+			for _, part := range strings.Split(beforeQuery[semi+1:], ";") {
+				rawKey, rawVal, hasEq := strings.Cut(part, "=")
+				if !hasEq || rawVal == "" {
+					continue
+				}
+				if isPasswordParamName(strings.TrimSpace(rawKey)) {
+					return true
+				}
+			}
+		}
+	}
+}
+
+// hasConninfoPasswordParam reports whether value is a libpq-style
+// whitespace-separated keyword=value connection string containing a non-empty
+// password parameter (such as password=;demo or password=';demo').
+func hasConninfoPasswordParam(value string) bool {
+	i := 0
+	for i < len(value) {
+		for i < len(value) && isASCIIWhitespace(value[i]) {
+			i++
+		}
+		if i >= len(value) {
+			break
+		}
+		keyStart := i
+		for i < len(value) && value[i] != '=' && !isASCIIWhitespace(value[i]) {
+			i++
+		}
+		key := value[keyStart:i]
+		if !isConninfoKeyword(key) {
+			return false
+		}
+		for i < len(value) && isASCIIWhitespace(value[i]) {
+			i++
+		}
+		if i >= len(value) || value[i] != '=' {
+			return false
+		}
+		i++ // consume '='
+		for i < len(value) && isASCIIWhitespace(value[i]) {
+			i++
+		}
+		var val strings.Builder
+		if i < len(value) && value[i] == '\'' {
+			i++ // consume opening quote
+			for i < len(value) && value[i] != '\'' {
+				if value[i] == '\\' {
+					i++
+					if i < len(value) {
+						val.WriteByte(value[i])
+						i++
+					}
+				} else {
+					val.WriteByte(value[i])
+					i++
+				}
+			}
+			if i < len(value) && value[i] == '\'' {
+				i++ // consume closing quote
+			}
+		} else {
+			for i < len(value) && !isASCIIWhitespace(value[i]) {
+				if value[i] == '\\' {
+					i++
+					if i < len(value) {
+						val.WriteByte(value[i])
+						i++
+					}
+				} else {
+					val.WriteByte(value[i])
+					i++
+				}
+			}
+		}
+		if isPasswordParamName(key) && val.Len() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isPasswordParamName(name string) bool {
+	switch strings.ToLower(name) {
+	case "password", "pwd", "passwd", "sslpassword":
+		return true
+	}
+	return false
+}
+
+func isASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'
+}
+
+func isConninfoKeyword(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_'
+		isDigit := '0' <= c && c <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return true
 }
 
 // hasURISchemeBefore reports whether value[:sep] ends with a URI scheme
@@ -651,16 +798,56 @@ func applyApptainerEnv(baseEnv []string, runtimePath string, vars []envVar) []st
 	return out
 }
 
+// conflictingApptainerEnv returns the opposite-prefix inherited variable names
+// in baseEnv that applyApptainerEnv strips when forwarding vars for
+// runtimePath, in vars' order without duplicates.
+func conflictingApptainerEnv(baseEnv []string, runtimePath string, vars []envVar) []string {
+	if len(vars) == 0 {
+		return nil
+	}
+	otherPrefix := "SINGULARITYENV_"
+	if envForwardPrefix(runtimePath) == "SINGULARITYENV_" {
+		otherPrefix = "APPTAINERENV_"
+	}
+	present := make(map[string]bool, len(baseEnv))
+	for _, kv := range baseEnv {
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			present[name] = true
+		}
+	}
+	var conflicts []string
+	seen := make(map[string]bool, len(vars))
+	for _, v := range vars {
+		name := otherPrefix + v.name
+		if present[name] && !seen[name] {
+			seen[name] = true
+			conflicts = append(conflicts, name)
+		}
+	}
+	return conflicts
+}
+
 // formatDryRunCommand formats the command line printed by --dry-run, with
 // any child-process env overrides rendered as POSIX shell assignments before
-// the resolved executable path and arguments.
-func formatDryRunCommand(path string, argv []string, vars []envVar) string {
+// the resolved executable path and arguments. When baseEnv contains
+// conflicting opposite-prefix APPTAINERENV_/SINGULARITYENV_ entries that
+// applyApptainerEnv strips, it prefixes the command with "env -u <VAR> ..."
+// so replaying the line in the same environment reproduces the child process
+// environment.
+func formatDryRunCommand(baseEnv []string, path string, argv []string, vars []envVar) string {
 	cmd := shellJoin(append([]string{path}, argv[1:]...))
 	if len(vars) == 0 {
 		return cmd
 	}
 	prefix := envForwardPrefix(path)
-	parts := make([]string, 0, len(vars)+1)
+	unset := conflictingApptainerEnv(baseEnv, path, vars)
+	parts := make([]string, 0, len(unset)*2+len(vars)+2)
+	if len(unset) > 0 {
+		parts = append(parts, "env")
+		for _, name := range unset {
+			parts = append(parts, "-u", name)
+		}
+	}
 	for _, v := range vars {
 		parts = append(parts, formatEnvAssignment(prefix+v.name, v.value))
 	}
@@ -871,14 +1058,15 @@ func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun, co
 	if err != nil {
 		return err
 	}
-	childEnv := applyApptainerEnv(os.Environ(), path, extraEnv)
+	baseEnv := os.Environ()
+	childEnv := applyApptainerEnv(baseEnv, path, extraEnv)
 	if verb == "shell" && !setsPrompt(argv, childEnv) {
 		// Before the image, which is a shell's last argument.
 		argv = slices.Insert(argv, len(argv)-1, "--env", "PS1="+containerPrompt(c))
 	}
 	if dryRun {
 		// The resolved path, so the printed line runs the same binary.
-		line := formatDryRunCommand(path, argv, extraEnv)
+		line := formatDryRunCommand(baseEnv, path, argv, extraEnv)
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
 		return err
 	}
