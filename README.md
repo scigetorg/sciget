@@ -120,15 +120,33 @@ variables listed in `apptainer_pass_env` (default `["DISPLAY"]`) plus, when
 catalog (`passEnv`) or entry (`pass_env`). `sciget info` shows a container's
 catalog variables, including any that were skipped or disabled.
 
+- **Comma-containing values and `--dry-run`:** Values without commas are
+  passed via `--env NAME=VALUE`. Values containing commas (for example
+  `PGHOST=db1,db2` or `PGOPTIONS=-c search_path=cdm,public`) are passed
+  through the child process environment as `APPTAINERENV_<name>` (or
+  `SINGULARITYENV_<name>` when `apptainer_path` names a Singularity binary)
+  so Apptainer and Singularity do not split them on commas, replacing any
+  inherited `APPTAINERENV_<name>` or `SINGULARITYENV_<name>`. `--dry-run`
+  prints any such child-process environment overrides as POSIX shell
+  assignments before the command (for example
+  `APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer …`).
+  Shell metacharacters (`$`, `` ` ``, `\`, `"`) and control characters remain
+  rejected for both `--env` and `APPTAINERENV_*` because Apptainer evaluates
+  injected values inside the container unless `--no-eval` is set.
 - **Safeguards and trust boundary:** Adding a catalog trusts its publisher
   (container images, `apptainer_args` and `$HOME` access are already in its
-  control). As a safeguard against accidental leakage into `--env` arguments
-  and `--dry-run` output, sciget skips reserved host/runtime variables (such
-  as `PATH`, `LD_*`, `APPTAINER*`, `JAVA_*`, `PYTHON*`, `R_HOME`,
-  `R_DEFAULT_PACKAGES`, `R_LIBS*`, `R_PROFILE*`, `R_ENVIRON*`, `HTTP_PROXY`)
-  and obvious credential names (such as `PGPASSWORD`, `*_PASSWORD`, `*_PASS`,
-  `*_PWD`, `*_SECRET`, `*_TOKEN`, `*_DATABASE_URL`, `*_CONNECTION_STRING`,
-  `*_DSN`) when requested by a catalog. Users and
+  control). As a safeguard against accidental leakage into `--env` arguments,
+  child environments and `--dry-run` output, sciget skips reserved
+  host/runtime variables (such as `PATH`, `LD_*`, `GLIBC_TUNABLES`,
+  `APPTAINER*`, `JAVA_*`, `PYTHON*`, `R_HOME`, `R_DEFAULT_PACKAGES`,
+  `R_LIBS*`, `R_PROFILE*`, `R_ENVIRON*`, `R_MAKEVARS*`, `R_CHECK_ENVIRON`,
+  `HTTP_PROXY`, `SSL_CERT_*`, `*_CA_BUNDLE`) and credential-like names (such
+  as `PGPASSWORD`, `*_PASSWORD`, `*_PASS`, `*_PWD`, `*_SECRET`, `*_TOKEN`,
+  `*_KEY` credential patterns, `*_DATABASE_URL`, `*_DB_URL`, DB/ORM/broker
+  URLs, `*_CONNECTION_STRING`, `*_DSN`, including with trailing suffixes such
+  as `_PROD` or `_RO`) when requested by a catalog. As a further safeguard,
+  catalog-requested variables whose runtime value contains embedded URI
+  credentials (`scheme://user:pass@host`) are skipped silently. Users and
   admins can still forward site-specific variables (for example `HTTP_PROXY`
   or `SSL_CERT_FILE`) via `apptainer_pass_env`, or disable catalog-supplied
   arguments and variables with `sciget config set use_catalog_args false`.
@@ -140,9 +158,13 @@ catalog variables, including any that were skipped or disabled.
   the path is under `$HOME` or bound via `apptainer_extra_args`, catalog
   `apptainer_args`, or `APPTAINER_BINDPATH`.
 - **Precedence:** Values forwarded through `--env` override container image
-  defaults and `APPTAINERENV_*`. Command discovery (`sciget install` and
-  sessions) strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides
-  do not pollute cached command lists.
+  defaults and `APPTAINERENV_*`. Comma-containing values forwarded through
+  `APPTAINERENV_*`/`SINGULARITYENV_*` override container image defaults and
+  any inherited `APPTAINERENV_*`/`SINGULARITYENV_*` for that variable, while
+  explicit `--env` flags in `apptainer_extra_args` or catalog `apptainer_args`
+  still take precedence. Command discovery (`sciget install` and sessions)
+  strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides do not
+  pollute cached command lists.
 
 A catalog name can be almost any text: it must not start with "." or "-",
 start or end with a space, or have "/", "\\", "..", ":" or a control

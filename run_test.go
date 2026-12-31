@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -359,6 +360,7 @@ func TestApptainerArgs(t *testing.T) {
 		xauthority string            // "file", "dir", "missing", or the name of a file to create: what XAUTHORITY names
 		symlinkCwd bool              // run from a symlink to the working directory
 		want       []string          // <cwd> and <xauth> stand for those paths
+		wantEnv    []envVar
 		wantErr    string
 	}{
 		{name: "exec", verb: "exec",
@@ -369,8 +371,19 @@ func TestApptainerArgs(t *testing.T) {
 			want: []string{"apptainer", "--silent", "shell", "--contain", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"}},
 		{name: "display passed", verb: "shell", verbArgs: []string{"{env}"}, env: map[string]string{"DISPLAY": ":0"},
 			want: []string{"apptainer", "--silent", "shell", "--env", "DISPLAY=:0", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"}},
-		{name: "display with a comma", verb: "shell", env: map[string]string{"DISPLAY": "a,B=b"},
-			wantErr: `cannot pass DISPLAY to the container: its value contains ","`},
+		{name: "display with a comma forwarded via child env", verb: "shell", env: map[string]string{"DISPLAY": "a,B=b"},
+			want:    []string{"apptainer", "--silent", "shell", "--cleanenv", "--pwd", "<cwd>", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"},
+			wantEnv: []envVar{{name: "DISPLAY", value: "a,B=b"}}},
+		{name: "comma with a dollar still rejected", verb: "shell", env: map[string]string{"DISPLAY": "a,$(id)"},
+			wantErr: `cannot pass DISPLAY to the container: its value contains "$"`},
+		{name: "comma with a double quote still rejected", verb: "shell", env: map[string]string{"DISPLAY": `a,"b"`},
+			wantErr: `cannot pass DISPLAY to the container: its value contains "\""`},
+		{name: "comma with a backtick still rejected", verb: "shell", env: map[string]string{"DISPLAY": "a,`id`"},
+			wantErr: "cannot pass DISPLAY to the container: its value contains \"`\""},
+		{name: "comma with a backslash still rejected", verb: "shell", env: map[string]string{"DISPLAY": `a,\b`},
+			wantErr: `cannot pass DISPLAY to the container: its value contains "\\"`},
+		{name: "comma with a newline still rejected", verb: "shell", env: map[string]string{"DISPLAY": "a,\nb"},
+			wantErr: `cannot pass DISPLAY to the container: its value has a control character`},
 		{name: "display with a dollar", verb: "shell", env: map[string]string{"DISPLAY": "$(id)"},
 			wantErr: `cannot pass DISPLAY to the container: its value contains "$"`},
 		{name: "display with a backtick", verb: "shell", env: map[string]string{"DISPLAY": "`id`"},
@@ -388,6 +401,13 @@ func TestApptainerArgs(t *testing.T) {
 		{name: "custom verb args without {env} skip passEnv", verb: "exec", verbArgs: []string{"--cleanenv"},
 			env:  map[string]string{"DISPLAY": ":0"},
 			want: []string{"apptainer", "--silent", "exec", "--cleanenv", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg", "bet", "--help"}},
+		{name: "custom verb args without {env} skip comma passEnv", verb: "exec", verbArgs: []string{"--cleanenv"},
+			env:  map[string]string{"DISPLAY": "a,b"},
+			want: []string{"apptainer", "--silent", "exec", "--cleanenv", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg", "bet", "--help"}},
+		{name: "duplicate {env} deduplicates child env overrides", verb: "shell", verbArgs: []string{"{env}", "{env}"},
+			env:     map[string]string{"DISPLAY": "a,b"},
+			want:    []string{"apptainer", "--silent", "shell", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"},
+			wantEnv: []envVar{{name: "DISPLAY", value: "a,b"}}},
 		{name: "xauthority file", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "file",
 			want: []string{"apptainer", "--silent", "shell", "--bind", "<xauth>:<xauth>:ro", "--env", "XAUTHORITY=<xauth>", "--nv", "--bind", "/dev/fuse", "/s/fsl.simg"}},
 		{name: "xauthority missing", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "missing",
@@ -397,7 +417,7 @@ func TestApptainerArgs(t *testing.T) {
 		{name: "xauthority with a colon", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "a:b",
 			wantErr: `cannot bind XAUTHORITY into the container: its value contains ":"`},
 		{name: "xauthority with a comma", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "a,b",
-			wantErr: `cannot pass XAUTHORITY to the container: its value contains ","`},
+			wantErr: `cannot bind XAUTHORITY into the container: its value contains ","`},
 		{name: "xauthority with a backslash", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: `a\b`,
 			wantErr: `cannot pass XAUTHORITY to the container: its value contains "\\"`},
 		{name: "xauthority with a dollar", verb: "shell", verbArgs: []string{"{xauthority}"}, xauthority: "a$b",
@@ -467,7 +487,7 @@ func TestApptainerArgs(t *testing.T) {
 			if tt.tmpTarget != "" {
 				s.tmpTarget = tt.tmpTarget
 			}
-			got, err := apptainerArgs(s, tt.verb, "/s/fsl.simg", []string{"bet", "--help"})
+			got, gotEnv, err := apptainerArgs(s, tt.verb, "/s/fsl.simg", []string{"bet", "--help"})
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Fatalf("error = %v, want %q", err, tt.wantErr)
@@ -482,7 +502,10 @@ func TestApptainerArgs(t *testing.T) {
 				want[i] = strings.NewReplacer("<cwd>", cwd, "<xauth>", xauth).Replace(want[i])
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("apptainerArgs() = %q\nwant %q", got, want)
+				t.Errorf("apptainerArgs() args = %q\nwant %q", got, want)
+			}
+			if !slices.Equal(gotEnv, tt.wantEnv) {
+				t.Errorf("apptainerArgs() env = %+v\nwant %+v", gotEnv, tt.wantEnv)
 			}
 		})
 	}
@@ -506,6 +529,112 @@ func TestShellJoin(t *testing.T) {
 				t.Errorf("shellJoin() = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFormatEnvAssignment(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		key   string
+		value string
+		want  string
+	}{
+		{name: "bare commas", key: "APPTAINERENV_PGHOST", value: "db1,db2",
+			want: "APPTAINERENV_PGHOST=db1,db2"},
+		{name: "spaces and equals", key: "APPTAINERENV_PGOPTIONS", value: "-c search_path=cdm,public",
+			want: "APPTAINERENV_PGOPTIONS='-c search_path=cdm,public'"},
+		{name: "single quote", key: "APPTAINERENV_FOO", value: "a,it's",
+			want: `APPTAINERENV_FOO='a,it'\''s'`},
+		{name: "tilde quoted", key: "APPTAINERENV_FOO", value: "~user,a",
+			want: "APPTAINERENV_FOO='~user,a'"},
+		{name: "empty", key: "APPTAINERENV_FOO", value: "",
+			want: "APPTAINERENV_FOO=''"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := formatEnvAssignment(tt.key, tt.value)
+			if got != tt.want {
+				t.Errorf("formatEnvAssignment(%q, %q) = %s, want %s", tt.key, tt.value, got, tt.want)
+			}
+			if runtime.GOOS != "windows" {
+				out, err := exec.Command("/bin/sh", "-c", got+` /bin/sh -c 'printf "%s" "$`+tt.key+`"'`).Output()
+				if err != nil {
+					t.Fatalf("POSIX sh failed on %s: %v", got, err)
+				}
+				if string(out) != tt.value {
+					t.Errorf("POSIX sh delivered %q for %s, want %q", string(out), got, tt.value)
+				}
+			}
+		})
+	}
+}
+
+func TestEnvForwardPrefixAndApply(t *testing.T) {
+	for _, tt := range []struct {
+		path string
+		want string
+	}{
+		{"apptainer", "APPTAINERENV_"},
+		{"/usr/bin/apptainer", "APPTAINERENV_"},
+		{"/bin/sh", "APPTAINERENV_"},
+		{"/opt/singularity/bin/apptainer", "APPTAINERENV_"},
+		{"singularity", "SINGULARITYENV_"},
+		{"/usr/bin/singularity", "SINGULARITYENV_"},
+		{"/opt/SingularityCE/bin/Singularity", "SINGULARITYENV_"},
+		{"/usr/local/bin/singularity-ce", "SINGULARITYENV_"},
+	} {
+		if got := envForwardPrefix(tt.path); got != tt.want {
+			t.Errorf("envForwardPrefix(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+
+	base := []string{
+		"PATH=/usr/bin",
+		"APPTAINERENV_PGHOST=old_app",
+		"SINGULARITYENV_PGHOST=old_sing",
+		"APPTAINERENV_OTHER=keep_app",
+		"SINGULARITYENV_OTHER=keep_sing",
+	}
+	orig := slices.Clone(base)
+	vars := []envVar{
+		{name: "PGHOST", value: "db1,db2"},
+		{name: "PGOPTIONS", value: "-c search_path=cdm,public"},
+	}
+
+	gotApp := applyApptainerEnv(base, "/usr/bin/apptainer", vars)
+	wantApp := []string{
+		"PATH=/usr/bin",
+		"APPTAINERENV_OTHER=keep_app",
+		"SINGULARITYENV_OTHER=keep_sing",
+		"APPTAINERENV_PGHOST=db1,db2",
+		"APPTAINERENV_PGOPTIONS=-c search_path=cdm,public",
+	}
+	if !slices.Equal(gotApp, wantApp) {
+		t.Errorf("applyApptainerEnv(apptainer) = %q\nwant %q", gotApp, wantApp)
+	}
+	if !slices.Equal(base, orig) {
+		t.Errorf("applyApptainerEnv mutated base env: %q", base)
+	}
+
+	gotSing := applyApptainerEnv(base, "/usr/bin/singularity", vars)
+	wantSing := []string{
+		"PATH=/usr/bin",
+		"APPTAINERENV_OTHER=keep_app",
+		"SINGULARITYENV_OTHER=keep_sing",
+		"SINGULARITYENV_PGHOST=db1,db2",
+		"SINGULARITYENV_PGOPTIONS=-c search_path=cdm,public",
+	}
+	if !slices.Equal(gotSing, wantSing) {
+		t.Errorf("applyApptainerEnv(singularity) = %q\nwant %q", gotSing, wantSing)
+	}
+
+	if gotEmpty := applyApptainerEnv(base, "/usr/bin/apptainer", nil); !slices.Equal(gotEmpty, base) {
+		t.Errorf("applyApptainerEnv(nil) = %q, want %q", gotEmpty, base)
+	}
+
+	gotLine := formatDryRunCommand("/usr/bin/apptainer", []string{"apptainer", "exec", "/s/a.simg", "env"}, vars)
+	wantLine := "APPTAINERENV_PGHOST=db1,db2 APPTAINERENV_PGOPTIONS='-c search_path=cdm,public' /usr/bin/apptainer exec /s/a.simg env"
+	if gotLine != wantLine {
+		t.Errorf("formatDryRunCommand() = %q\nwant %q", gotLine, wantLine)
 	}
 }
 
@@ -587,11 +716,15 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 		"WHITERABBIT_EXTRA_JDBC_DIR", "WHITERABBIT_HEAP",
 		"DBT_PROFILES_DIR",
 		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSFILE",
-		"WEBAPI_URL", "OHDSI_SHINY_PORT", "OHDSI_SHINY_HOST", "NEURODESK_WEBAPP_PORT",
+		"PGSSLROOTCERT", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+		"WEBAPI_URL", "OMOP_WEBAPI_URL", "OMOP_ATLAS_URL", "PUBLIC_URL", "BASE_URL",
+		"OHDSI_SHINY_PORT", "OHDSI_SHINY_HOST", "NEURODESK_WEBAPP_PORT",
 		"EUNOMIA_DATA_FOLDER", "DATABASECONNECTOR_JAR_FOLDER", "SYNTHEA_HEAP",
 		// Non-secret variables that must not false-positive
 		"AWS_REGION", "AWS_PROFILE", "DOCKER_HOST", "GITHUB_WORKSPACE",
 		"PATIENT_COUNT", "PATCH_LEVEL", "PATTERN_DIR", "TWO_PASS_MODE",
+		"CREDIT_LIMIT", "CREDITED", "PASS_THROUGH", "BYPASS_CACHE",
+		"PUBLIC_KEY", "PRIMARY_KEY", "TOKENIZER",
 	}
 	for _, name := range allowed {
 		if !catalogPassEnvAllowed(name) {
@@ -601,7 +734,8 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 
 	blocked := []string{
 		// Secrets / credentials (including mixed case)
-		"PGPASSWORD", "pgpassword", "PgPassword", "DB_PASSWORD_PROD", "MY_PASSWD",
+		"PGPASSWORD", "pgpassword", "PgPassword", "PGPASSWORD_RO",
+		"DB_PASSWORD_PROD", "MYPASSWORD_PROD", "MY_PASSWD",
 		"DB_PASS", "PG_PASS", "CDM_PWD", "OMOP_DATABASE_URL", "OMOP_DATABASE_URI",
 		"CDM_CONNECTION_STRING", "DB_CONN_STRING", "CDM_DSN", "AWS_ACCESS_KEY_ID",
 		"SSH_PASSPHRASE", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "OHDSI_WEBAPI_TOKEN",
@@ -610,13 +744,53 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 		"CLIENT_SECRET", "DB_CREDENTIALS", "DATABASE_URL", "DATABASE_URI",
 		"MYSQL_PWD", "KUBECONFIG", "NETRC", "KRB5CCNAME",
 		"GOOGLE_APPLICATION_CREDENTIALS", "AUTHORIZATION", "HTTP_COOKIE", "AUTH_BEARER",
-		// Reserved host / runtime / R injection variables
-		"PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "APPTAINER_BIND",
-		"SINGULARITY_BIND", "SCIGET_CONFIG", "BASH_ENV", "JAVA_TOOL_OPTIONS",
-		"_JAVA_OPTIONS", "PYTHONPATH", "HTTP_PROXY", "HTTPS_PROXY", "SSL_CERT_FILE",
+		// Trailing-suffix bypasses on multi-word secret key patterns
+		"API_KEY_PROD", "OPENAI_API_KEY_1", "ACCESS_KEY_1", "AWS_ACCESS_KEY_ID_DEV",
+		"SECRET_KEY_V2", "PRIVATE_KEY_PEM", "PRIVATE_KEY_B64", "SIGNING_KEY_V2",
+		"ENCRYPTION_KEY_B64", "AUTH_KEY_DEV", "SESSION_KEY_1", "MASTER_KEY_PROD",
+		"HMAC_KEY_1", "TLS_KEY_PEM", "SSL_KEY_1", "CERT_KEY_PEM", "STORAGE_KEY_1",
+		"ACCOUNT_KEY_PROD", "DEPLOY_KEY_PEM", "LICENSE_KEY_PROD", "LICENCE_KEY_1",
+		// Trailing-suffix bypasses on connection strings, DB/ORM/broker URLs, auth/docker configs
+		"DATABASE_URL_RO", "DATABASE_URI_1", "DB_URL", "DB_URI", "OMOP_DB_URL", "OMOP_DB_URI", "OMOP_DB_URL_RO",
+		"CONNECTION_STRING_RO", "CONN_STRING_1", "DB_CONN_STR_PROD",
+		"BASIC_AUTH", "BASIC_AUTH_PROD", "AUTH_HEADER", "AUTH_HEADER_1",
+		"AUTH_CONFIG", "AUTH_CONFIG_DEV", "DOCKER_CONFIG", "DOCKER_CONFIG_1",
+		// Trailing-suffix bypasses on PASS / PWD / DSN
+		"DB_PASS_PROD", "PG_PASS_1", "USER_PASS_DEV", "AUTH_PASS_1",
+		"ROOT_PASS_1", "ADMIN_PASS_PROD", "SSL_PASS_1", "KEY_PASS_1",
+		"DB_PWD_PROD", "MYSQL_PWD_1", "SENTRY_DSN_PROD", "CDM_DSN_1",
+		// DB / ORM / broker URLs and URIs (with and without trailing suffixes)
+		"SQLALCHEMY_URL", "SQLALCHEMY_URI", "SQLALCHEMY_URL_RO",
+		"JDBC_URL", "JDBC_URI", "OMOP_JDBC_URL_1",
+		"ODBC_URL", "ODBC_URI",
+		"REDIS_URL", "REDIS_URI", "REDIS_URL_1",
+		"POSTGRES_URL", "POSTGRES_URI", "POSTGRESQL_URL", "POSTGRESQL_URI",
+		"PG_URL", "PG_URI", "PG_URL_RO",
+		"MYSQL_URL", "MYSQL_URI", "MARIADB_URL", "MARIADB_URI",
+		"MONGO_URL", "MONGO_URI", "MONGODB_URL", "MONGODB_URI",
+		"AMQP_URL", "AMQP_URI", "AMQPS_URL", "AMQPS_URI",
+		"BROKER_URL", "BROKER_URI", "CELERY_BROKER_URL_PROD",
+		"CLICKHOUSE_URL", "CLICKHOUSE_URI",
+		"ELASTICSEARCH_URL", "ELASTICSEARCH_URI",
+		// No-underscore compounds and auth/key words
+		"SECRETKEY", "MY_SECRETKEY_1", "PRIVATEKEY", "PRIVATEKEY_PEM",
+		"PRIVKEY", "MY_PRIVKEY_1", "ACCESSKEY", "AWS_ACCESSKEY_1",
+		"PASSKEY", "SIGNINGKEY", "AUTHKEY", "SESSIONKEY", "MYAPIKEY_1",
+		"PGPASS", "MY_PGPASS_1", "PGSSLKEYPASS", "PGSSLKEYPASS_PROD",
+		"DBPASS", "OMOP_DBPASS_1", "PGSSLKEY", "PGSSLKEY_PROD",
+		"JWT", "AUTH_JWT_1", "COOKIES", "HTTP_COOKIES_1",
+		"CRED", "CREDS", "DB_CRED_PROD", "AWS_CREDS_1",
+		"KUBECONFIG_PROD", "MY_NETRC_1", "KRB5CCNAME_PROD",
+		// Reserved host / runtime / CA / glibc / R injection variables
+		"PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "GLIBC_TUNABLES", "glibc_tunables",
+		"APPTAINER_BIND", "SINGULARITY_BIND", "SCIGET_CONFIG", "BASH_ENV",
+		"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PYTHONPATH",
+		"HTTP_PROXY", "HTTPS_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "AWS_CA_BUNDLE",
 		"XAUTHORITY", "DISPLAY", "TMPDIR",
-		"R_HOME", "R_DEFAULT_PACKAGES",
+		"R_HOME", "R_DEFAULT_PACKAGES", "R_CHECK_ENVIRON",
 		"R_PROFILE", "R_PROFILE_USER", "R_ENVIRON", "R_ENVIRON_USER",
+		"R_MAKEVARS_USER", "R_MAKEVARS_SITE", "r_makevars_user",
 		"R_LIBS", "R_LIBS_USER", "R_LIBS_SITE", "R_LIBS_EXTRA", "r_libs_user",
 		// Invalid variable names
 		"", "1BAD", "A-B",
@@ -624,6 +798,53 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 	for _, name := range blocked {
 		if catalogPassEnvAllowed(name) {
 			t.Errorf("catalogPassEnvAllowed(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestHasURICredentials(t *testing.T) {
+	withCreds := []string{
+		"postgres://u:p@h/db",
+		"https://user:pass@example.org/api",
+		"--dsn=redis://:pw@h:6379/0",
+		"--url=postgres://u:p@h/db",
+		"jdbc:postgresql://u:p@h:5432/omop",
+		"mongodb+srv://u:p@cluster.example.org/db",
+		"https://apikey:@api.example.org/v1",
+		"postgres://user:p@ss@db.internal:5432/omop",
+		"postgres://user:pa,ss@db.internal/omop",
+		"https://safe.example.org:8443/api,postgres://u:p@h/db",
+		"https://safe.example.org:8443,postgres://u:p@h/db",
+		"https://user:pass@[::1]:8443/path",
+		"-uhttps://u:p@h/db",
+	}
+	for _, value := range withCreds {
+		if !hasURICredentials(value) {
+			t.Errorf("hasURICredentials(%q) = false, want true", value)
+		}
+	}
+
+	safe := []string{
+		"",
+		"https://example.org:8443/path",
+		"https://example.org:8443/path?email=alice@example.org",
+		"https://example.org:8443/path#user:pass@host",
+		"https://user@example.org:8443/path",
+		"https://example.org:8443 --email alice@example.org",
+		"https://a.example.org:8443,https://b.example.org:9443",
+		"https://[::1]:8443/path",
+		"alice@example.org",
+		"PGOPTIONS=-c search_path=cdm,public",
+		"-c search_path=cdm,public",
+		"db1.omop.internal,db2.omop.internal",
+		"://u:p@h",
+		"123://u:p@h",
+		"https://:@example.org/path",
+		"https://u:p@",
+	}
+	for _, value := range safe {
+		if hasURICredentials(value) {
+			t.Errorf("hasURICredentials(%q) = true, want false", value)
 		}
 	}
 }
@@ -660,6 +881,9 @@ func TestReadLaunchSettingsPassEnv(t *testing.T) {
 			if !slices.Equal(s.passEnv, want) {
 				t.Errorf("passEnv = %q, want %q", s.passEnv, want)
 			}
+			if !s.catalogPassEnv["USAGI_INDEX_DIR"] || s.catalogPassEnv["PGHOST"] || s.catalogPassEnv["DISPLAY"] {
+				t.Errorf("catalogPassEnv = %v, want only USAGI_INDEX_DIR", s.catalogPassEnv)
+			}
 		})
 		t.Run(verb+" respects use_catalog_args false", func(t *testing.T) {
 			cfg := config{overrides: map[string]string{"use_catalog_args": "false", "apptainer_pass_env": `["DISPLAY","DISPLAY"]`}}
@@ -671,16 +895,44 @@ func TestReadLaunchSettingsPassEnv(t *testing.T) {
 			if !slices.Equal(s.passEnv, want) {
 				t.Errorf("passEnv = %q, want %q", s.passEnv, want)
 			}
+			if len(s.catalogPassEnv) != 0 {
+				t.Errorf("catalogPassEnv = %v, want empty", s.catalogPassEnv)
+			}
 		})
 	}
 	t.Run("envArgs deduplicates passEnv directly", func(t *testing.T) {
 		t.Setenv("PGHOST", "db.local")
-		got, err := envArgs(launchSettings{passEnv: []string{"PGHOST", "PGHOST"}})
+		got, gotEnv, err := envArgs(launchSettings{passEnv: []string{"PGHOST", "PGHOST"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := []string{"--env", "PGHOST=db.local"}; !slices.Equal(got, want) {
-			t.Errorf("envArgs = %q, want %q", got, want)
+			t.Errorf("envArgs args = %q, want %q", got, want)
+		}
+		if len(gotEnv) != 0 {
+			t.Errorf("envArgs env = %+v, want empty", gotEnv)
+		}
+	})
+	t.Run("envArgs skips catalog URI credentials but allows explicit apptainer_pass_env", func(t *testing.T) {
+		t.Setenv("CAT_CRED", "postgres://user:p$ss,1@db/omop")
+		t.Setenv("CAT_SAFE", "https://atlas.example.org:8443/WebAPI")
+		t.Setenv("USER_CRED", "postgres://user:secret@db/omop")
+		got, gotEnv, err := envArgs(launchSettings{
+			passEnv:        []string{"USER_CRED", "CAT_CRED", "CAT_SAFE"},
+			catalogPassEnv: map[string]bool{"CAT_CRED": true, "CAT_SAFE": true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"--env", "USER_CRED=postgres://user:secret@db/omop",
+			"--env", "CAT_SAFE=https://atlas.example.org:8443/WebAPI",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("envArgs args = %q, want %q", got, want)
+		}
+		if len(gotEnv) != 0 {
+			t.Errorf("envArgs env = %+v, want empty", gotEnv)
 		}
 	})
 }

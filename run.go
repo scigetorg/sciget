@@ -208,15 +208,16 @@ func execApptainer(path string, args, env []string) error {
 // launchSettings holds the config values that shape an Apptainer command
 // line.
 type launchSettings struct {
-	apptainer     string   // apptainer_path, as configured
-	global        []string // apptainer_global_args
-	verbArgs      []string // apptainer_exec_args or apptainer_shell_args
-	extra         []string // apptainer_extra_args
-	catalog       []string // the container's apptainer_args, if use_catalog_args
-	passEnv       []string // apptainer_pass_env
-	xauthorityVar string
-	tmpVars       []string
-	tmpTarget     string
+	apptainer      string          // apptainer_path, as configured
+	global         []string        // apptainer_global_args
+	verbArgs       []string        // apptainer_exec_args or apptainer_shell_args
+	extra          []string        // apptainer_extra_args
+	catalog        []string        // the container's apptainer_args, if use_catalog_args
+	passEnv        []string        // apptainer_pass_env plus allowed catalog passEnv/pass_env
+	catalogPassEnv map[string]bool // names in passEnv that came only from catalog metadata
+	xauthorityVar  string
+	tmpVars        []string
+	tmpTarget      string
 }
 
 // readLaunchSettings reads the settings for running c with verb.
@@ -247,11 +248,21 @@ func readLaunchSettings(cfg config, verb string, c container) (launchSettings, e
 	if err != nil {
 		return s, err
 	}
+	configPassEnv := mergeUnique(s.passEnv)
 	if useCatalog {
 		s.catalog = c.apptainerArgs
-		s.passEnv = mergeUnique(s.passEnv, allowedCatalogPassEnv(c.passEnv))
+		allowed := allowedCatalogPassEnv(c.passEnv)
+		s.passEnv = mergeUnique(configPassEnv, allowed)
+		for _, name := range allowed {
+			if !slices.Contains(configPassEnv, name) {
+				if s.catalogPassEnv == nil {
+					s.catalogPassEnv = map[string]bool{}
+				}
+				s.catalogPassEnv[name] = true
+			}
+		}
 	} else {
-		s.passEnv = mergeUnique(s.passEnv)
+		s.passEnv = configPassEnv
 	}
 	return s, nil
 }
@@ -313,71 +324,132 @@ func reservedCatalogEnvName(name string) bool {
 }
 
 var (
-	reservedCatalogEnvNames    = []string{"R_HOME", "R_DEFAULT_PACKAGES"}
-	reservedCatalogEnvPrefixes = []string{"R_LIBS", "R_PROFILE", "R_ENVIRON"}
+	reservedCatalogEnvNames    = []string{"R_HOME", "R_DEFAULT_PACKAGES", "R_CHECK_ENVIRON"}
+	reservedCatalogEnvPrefixes = []string{"R_LIBS", "R_PROFILE", "R_ENVIRON", "R_MAKEVARS"}
 )
 
 // secretEnvName reports whether name looks like a credential or secret
-// variable that catalog metadata should not forward via --env. File-path
-// selectors such as PGPASSFILE are intentionally not matched.
+// variable that catalog metadata should not forward. File-path selectors
+// such as PGPASSFILE are intentionally not matched.
 func secretEnvName(name string) bool {
 	upper := strings.ToUpper(name)
-	if slices.Contains(secretEnvExact, upper) {
+	words := strings.FieldsFunc(upper, func(r rune) bool { return r == '_' })
+	if len(words) > 0 && words[len(words)-1] == "PASS" {
 		return true
 	}
-	if slices.ContainsFunc(secretEnvSuffixes, func(s string) bool { return strings.HasSuffix(upper, s) }) {
-		return true
-	}
-	if slices.ContainsFunc(secretEnvAnchoredSuffixes, func(s string) bool {
-		return upper == s || strings.HasSuffix(upper, "_"+s)
-	}) {
-		return true
-	}
-	for _, word := range strings.Split(upper, "_") {
+	for i, word := range words {
 		if slices.Contains(secretEnvWords, word) {
+			return true
+		}
+		if slices.ContainsFunc(secretEnvWordSuffixes, func(s string) bool { return strings.HasSuffix(word, s) }) {
+			return true
+		}
+		if i+1 < len(words) && isSecretEnvPair(word, words[i+1]) {
 			return true
 		}
 	}
 	return false
 }
 
+// isSecretEnvPair reports whether adjacent "_" tokens (a, b) name a
+// credential, secret key, or credential-bearing connection URL, regardless
+// of trailing suffixes such as _PROD, _1, or _RO.
+func isSecretEnvPair(a, b string) bool {
+	switch b {
+	case "KEY":
+		return slices.Contains(secretKeyPrefixes, a)
+	case "URL", "URI":
+		return slices.Contains(secretURLPrefixes, a)
+	case "PASS":
+		return slices.Contains(secretPassPrefixes, a)
+	}
+	return slices.Contains(secretEnvPairs, [2]string{a, b})
+}
+
 var (
-	secretEnvExact = []string{
-		"PGPASSWORD", "MYSQL_PWD", "KUBECONFIG", "NETRC",
-		"KRB5CCNAME", "GOOGLE_APPLICATION_CREDENTIALS",
-	}
-	secretEnvSuffixes = []string{
-		"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "SECRETS",
-		"TOKEN", "TOKENS", "APIKEY", "CREDENTIAL", "CREDENTIALS",
-	}
-	secretEnvAnchoredSuffixes = []string{
-		"PASS", "PWD", "DATABASE_URL", "DATABASE_URI",
-		"CONNECTION_STRING", "CONN_STRING", "DSN",
-		"API_KEY", "ACCESS_KEY", "ACCESS_KEY_ID", "SECRET_KEY", "PRIVATE_KEY",
-		"SIGNING_KEY", "ENCRYPTION_KEY", "AUTH_KEY", "SESSION_KEY",
-		"COOKIE", "BEARER", "PAT",
-	}
 	secretEnvWords = []string{
-		"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "SECRETS",
-		"TOKEN", "TOKENS", "APIKEY", "CREDENTIAL", "CREDENTIALS",
-		"COOKIE", "BEARER", "AUTHORIZATION", "PAT",
+		"AUTHORIZATION", "BEARER", "COOKIE", "COOKIES",
+		"CRED", "CREDS", "DSN", "JWT",
+		"KRB5CCNAME", "KUBECONFIG", "NETRC", "PAT", "PWD",
+	}
+	secretEnvWordSuffixes = []string{
+		"PASSWORD", "PASSWD", "PASSPHRASE",
+		"SECRET", "SECRETS", "TOKEN", "TOKENS",
+		"CREDENTIAL", "CREDENTIALS",
+		"APIKEY", "SECRETKEY", "PRIVATEKEY", "PRIVKEY", "ACCESSKEY",
+		"PASSKEY", "SIGNINGKEY", "AUTHKEY", "SESSIONKEY",
+		"ENCRYPTIONKEY", "MASTERKEY", "HMACKEY", "TLSKEY", "SSLKEY",
+		"CERTKEY", "STORAGEKEY", "ACCOUNTKEY", "DEPLOYKEY", "LICENSEKEY",
+		"PGPASS", "PGSSLKEYPASS", "DBPASS", "PGSSLKEY",
+		"CONNECTIONSTRING", "CONNSTRING", "DATABASEURL", "DATABASEURI",
+	}
+	secretKeyPrefixes = []string{
+		"API", "ACCESS", "SECRET", "PRIVATE", "SIGNING", "ENCRYPTION",
+		"DECRYPTION", "AUTH", "SESSION", "MASTER", "HMAC",
+		"TLS", "SSL", "CERT", "SSH", "GPG", "PGP",
+		"STORAGE", "ACCOUNT", "DEPLOY", "LICENSE", "LICENCE",
+		"CLIENT", "WEBHOOK", "CONSUMER",
+	}
+	secretURLPrefixes = []string{
+		"DATABASE", "DB", "SQLALCHEMY", "JDBC", "ODBC",
+		"REDIS", "REDISS", "VALKEY",
+		"POSTGRES", "POSTGRESQL", "PG",
+		"MYSQL", "MARIADB", "MSSQL", "SQLSERVER", "ORACLE",
+		"MONGO", "MONGODB",
+		"AMQP", "AMQPS", "RABBITMQ", "BROKER",
+		"CLICKHOUSE", "ELASTICSEARCH",
+	}
+	secretPassPrefixes = []string{
+		"DB", "PG", "POSTGRES", "POSTGRESQL", "MYSQL", "MARIADB",
+		"MONGO", "MONGODB", "REDIS", "ORACLE", "MSSQL", "CLICKHOUSE",
+		"ELASTIC", "ELASTICSEARCH", "SNOWFLAKE",
+		"USER", "AUTH", "ROOT", "ADMIN", "MASTER", "SUPERUSER",
+		"SSL", "TLS", "KEY", "CERT", "KEYSTORE", "TRUSTSTORE", "STORE",
+		"SMTP", "MAIL", "PROXY", "LDAP", "SSH", "FTP", "SFTP",
+		"BASIC", "LOGIN", "ACCOUNT", "API", "APP", "CLIENT", "SERVICE",
+		"SUDO", "VAULT", "BROKER", "AMQP", "RABBITMQ",
+	}
+	secretEnvPairs = [][2]string{
+		{"CONNECTION", "STRING"},
+		{"CONN", "STRING"},
+		{"CONN", "STR"},
+		{"BASIC", "AUTH"},
+		{"AUTH", "HEADER"},
+		{"AUTH", "CONFIG"},
+		{"DOCKER", "CONFIG"},
 	}
 )
 
-// apptainerArgs builds argv for running image with verb: the binary as
-// configured, global arguments, the verb, its arguments with placeholders
-// expanded, extra and catalog arguments, the image and, for exec, the
-// command.
-func apptainerArgs(s launchSettings, verb, image string, command []string) ([]string, error) {
+// envVar is a variable name and value forwarded to the container via the
+// runtime's APPTAINERENV_ or SINGULARITYENV_ child-process environment
+// rather than --env (used when value contains a comma).
+type envVar struct {
+	name  string
+	value string
+}
+
+// apptainerArgs builds argv and any child-process env overrides for running
+// image with verb: the binary as configured, global arguments, the verb, its
+// arguments with placeholders expanded, extra and catalog arguments, the
+// image and, for exec, the command.
+func apptainerArgs(s launchSettings, verb, image string, command []string) ([]string, []envVar, error) {
 	args := append([]string{s.apptainer}, s.global...)
 	args = append(args, verb)
+	var extraEnv []envVar
+	seenEnv := map[string]bool{}
 	for _, arg := range s.verbArgs {
 		if expand, ok := placeholderArgs[arg]; ok {
-			expanded, err := expand(s)
+			expanded, expandedEnv, err := expand(s)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			args = append(args, expanded...)
+			for _, ev := range expandedEnv {
+				if !seenEnv[ev.name] {
+					seenEnv[ev.name] = true
+					extraEnv = append(extraEnv, ev)
+				}
+			}
 			continue
 		}
 		args = append(args, arg)
@@ -388,21 +460,35 @@ func apptainerArgs(s launchSettings, verb, image string, command []string) ([]st
 	if verb == "exec" {
 		args = append(args, command...)
 	}
-	return args, nil
+	return args, extraEnv, nil
 }
 
 // placeholderArgs maps each placeholder a verb argument may be to the
-// arguments it expands to at run time.
-var placeholderArgs = map[string]func(launchSettings) ([]string, error){
-	"{env}":        envArgs,
-	"{xauthority}": xauthorityArgs,
-	"{tmp}":        tmpArgs,
-	"{pwd}":        pwdArgs,
+// arguments (and any child-process env overrides) it expands to at run time.
+var placeholderArgs = map[string]func(launchSettings) ([]string, []envVar, error){
+	"{env}": envArgs,
+	"{xauthority}": func(s launchSettings) ([]string, []envVar, error) {
+		args, err := xauthorityArgs(s)
+		return args, nil, err
+	},
+	"{tmp}": func(s launchSettings) ([]string, []envVar, error) {
+		args, err := tmpArgs(s)
+		return args, nil, err
+	},
+	"{pwd}": func(s launchSettings) ([]string, []envVar, error) {
+		args, err := pwdArgs(s)
+		return args, nil, err
+	},
 }
 
 // envArgs passes each non-empty variable in passEnv through --cleanenv.
-func envArgs(s launchSettings) ([]string, error) {
+// Values without commas are passed via --env; values with commas are returned
+// as child-process APPTAINERENV_/SINGULARITYENV_ overrides so Apptainer and
+// Singularity do not split them on commas. Catalog-sourced variables whose
+// value contains embedded URI credentials are silently skipped.
+func envArgs(s launchSettings) ([]string, []envVar, error) {
 	var args []string
+	var env []envVar
 	seen := map[string]bool{}
 	for _, name := range s.passEnv {
 		if seen[name] {
@@ -413,12 +499,127 @@ func envArgs(s launchSettings) ([]string, error) {
 		if value == "" {
 			continue
 		}
-		if err := checkEnvValue(name, value); err != nil {
-			return nil, err
+		if s.catalogPassEnv[name] && hasURICredentials(value) {
+			continue
 		}
-		args = append(args, "--env", name+"="+value)
+		if err := checkEnvValue(name, value); err != nil {
+			return nil, nil, err
+		}
+		if strings.ContainsRune(value, ',') {
+			env = append(env, envVar{name: name, value: value})
+		} else {
+			args = append(args, "--env", name+"="+value)
+		}
 	}
-	return args, nil
+	return args, env, nil
+}
+
+// hasURICredentials reports whether value contains a URI with an embedded
+// credential in its authority (scheme://user:pass@host).
+func hasURICredentials(value string) bool {
+	for offset := 0; ; {
+		i := strings.Index(value[offset:], "://")
+		if i < 0 {
+			return false
+		}
+		sep := offset + i
+		offset = sep + 3
+		if !hasURISchemeBefore(value, sep) {
+			continue
+		}
+		rest := value[offset:]
+		// Authority stops at path/query/fragment delimiters, whitespace,
+		// or the start of another URI.
+		if end := strings.IndexAny(rest, "/?# \t\r\n"); end >= 0 {
+			rest = rest[:end]
+		}
+		if next := strings.Index(rest, "://"); next >= 0 {
+			rest = rest[:next]
+		}
+		at := strings.LastIndexByte(rest, '@')
+		if at <= 0 || at == len(rest)-1 {
+			continue
+		}
+		userinfo := rest[:at]
+		if len(userinfo) > 1 && strings.ContainsRune(userinfo, ':') {
+			return true
+		}
+	}
+}
+
+// hasURISchemeBefore reports whether value[:sep] ends with a URI scheme
+// token containing at least one ASCII letter.
+func hasURISchemeBefore(value string, sep int) bool {
+	start := sep
+	hasLetter := false
+	for start > 0 && isURISchemeChar(value[start-1]) {
+		start--
+		c := value[start]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' {
+			hasLetter = true
+		}
+	}
+	return start < sep && hasLetter
+}
+
+func isURISchemeChar(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+		c == '+' || c == '-' || c == '.'
+}
+
+// envForwardPrefix returns the container runtime's env-forwarding variable
+// prefix: SINGULARITYENV_ when runtimePath names a Singularity binary,
+// otherwise APPTAINERENV_.
+func envForwardPrefix(runtimePath string) string {
+	if strings.Contains(strings.ToLower(filepath.Base(runtimePath)), "singularity") {
+		return "SINGULARITYENV_"
+	}
+	return "APPTAINERENV_"
+}
+
+// applyApptainerEnv returns baseEnv with vars injected under runtimePath's
+// APPTAINERENV_ or SINGULARITYENV_ prefix. Any inherited APPTAINERENV_<name>
+// or SINGULARITYENV_<name> for an injected variable is removed first so the
+// forwarded value takes effect cleanly without conflicting or triggering
+// Apptainer's deprecated-env warning.
+func applyApptainerEnv(baseEnv []string, runtimePath string, vars []envVar) []string {
+	if len(vars) == 0 {
+		return baseEnv
+	}
+	strip := make(map[string]bool, len(vars)*2)
+	for _, v := range vars {
+		strip["APPTAINERENV_"+v.name] = true
+		strip["SINGULARITYENV_"+v.name] = true
+	}
+	out := make([]string, 0, len(baseEnv)+len(vars))
+	for _, kv := range baseEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strip[name] {
+			out = append(out, kv)
+		}
+	}
+	prefix := envForwardPrefix(runtimePath)
+	for _, v := range vars {
+		out = append(out, prefix+v.name+"="+v.value)
+	}
+	return out
+}
+
+// formatDryRunCommand formats the command line printed by --dry-run, with
+// any child-process env overrides rendered as POSIX shell assignments before
+// the resolved executable path and arguments.
+func formatDryRunCommand(path string, argv []string, vars []envVar) string {
+	cmd := shellJoin(append([]string{path}, argv[1:]...))
+	if len(vars) == 0 {
+		return cmd
+	}
+	prefix := envForwardPrefix(path)
+	parts := make([]string, 0, len(vars)+1)
+	for _, v := range vars {
+		parts = append(parts, formatEnvAssignment(prefix+v.name, v.value))
+	}
+	parts = append(parts, cmd)
+	return strings.Join(parts, " ")
 }
 
 // xauthorityArgs binds the X authority file read-only and passes its path,
@@ -470,11 +671,14 @@ func pwdArgs(launchSettings) ([]string, error) {
 	return []string{"--pwd", dir}, nil
 }
 
-// checkEnvValue rejects a value Apptainer would misread in --env (it splits
-// on commas and evaluates the value in the container) or that contains line
-// breaks or control characters.
+// checkEnvValue rejects a value that Apptainer would shell-evaluate in the
+// container (both --env and APPTAINERENV_* are evaluated inside double quotes
+// unless --no-eval is set) or that contains line breaks or control characters.
+// Commas are allowed here because envArgs forwards comma-containing values
+// through APPTAINERENV_/SINGULARITYENV_ instead of --env; bind paths still
+// reject commas via checkBindPath.
 func checkEnvValue(name, value string) error {
-	if i := strings.IndexAny(value, ",$`\\\""); i >= 0 {
+	if i := strings.IndexAny(value, "$`\\\""); i >= 0 {
 		return fmt.Errorf("cannot pass %s to the container: its value contains %q", name, value[i:i+1])
 	}
 	if printable(value) != value {
@@ -496,12 +700,24 @@ func checkBindPath(name, path string) error {
 func shellJoin(args []string) string {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
-		quoted[i] = arg
-		if arg == "" || strings.ContainsFunc(arg, needsQuoting) {
-			quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-		}
+		quoted[i] = shellQuote(arg)
 	}
 	return strings.Join(quoted, " ")
+}
+
+// shellQuote quotes arg for a POSIX shell when it is empty or contains
+// characters a shell word may not hold bare.
+func shellQuote(arg string) string {
+	if arg == "" || strings.ContainsFunc(arg, needsQuoting) {
+		return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return arg
+}
+
+// formatEnvAssignment formats name=value as a POSIX shell environment
+// assignment prefix, quoting value when needed.
+func formatEnvAssignment(name, value string) string {
+	return name + "=" + shellQuote(value)
 }
 
 // needsQuoting reports whether r is outside the characters a shell word
@@ -605,24 +821,25 @@ func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun, co
 	if err != nil {
 		return fmt.Errorf("apptainer not found: %q; install Apptainer or set apptainer_path", settings.apptainer)
 	}
-	argv, err := apptainerArgs(settings, verb, loc.path, args[1:])
+	argv, extraEnv, err := apptainerArgs(settings, verb, loc.path, args[1:])
 	if err != nil {
 		return err
 	}
-	if verb == "shell" && !setsPrompt(argv) {
+	childEnv := applyApptainerEnv(os.Environ(), path, extraEnv)
+	if verb == "shell" && !setsPrompt(argv, childEnv) {
 		// Before the image, which is a shell's last argument.
 		argv = slices.Insert(argv, len(argv)-1, "--env", "PS1="+containerPrompt(c))
 	}
 	if dryRun {
 		// The resolved path, so the printed line runs the same binary.
-		line := shellJoin(append([]string{path}, argv[1:]...))
+		line := formatDryRunCommand(path, argv, extraEnv)
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
 		return err
 	}
 	if stderr := cmd.ErrOrStderr(); verb == "shell" && isTerminal(stderr) {
 		fmt.Fprintln(stderr, shellBanner(c, loc))
 	}
-	return runApptainer(path, argv, os.Environ())
+	return runApptainer(path, argv, childEnv)
 }
 
 // containerPrompt returns the prompt of a shell in c: "[tool/version]
@@ -644,12 +861,13 @@ func promptToken(s string) string {
 	return s[:min(len(s), 32)]
 }
 
-// setsPrompt reports whether the caller's environment or argv, an
+// setsPrompt reports whether the outgoing child environment or argv, an
 // Apptainer command line, already sets the container's PS1: through
 // APPTAINERENV_PS1 or SINGULARITYENV_PS1, an --env value, or an env file.
-func setsPrompt(argv []string) bool {
-	for _, name := range []string{"APPTAINERENV_PS1", "SINGULARITYENV_PS1"} {
-		if _, ok := os.LookupEnv(name); ok {
+func setsPrompt(argv, env []string) bool {
+	for _, kv := range env {
+		name, _, ok := strings.Cut(kv, "=")
+		if ok && (name == "APPTAINERENV_PS1" || name == "SINGULARITYENV_PS1") {
 			return true
 		}
 	}
