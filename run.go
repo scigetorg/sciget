@@ -535,7 +535,8 @@ func envArgs(s launchSettings) ([]string, []envVar, error) {
 // credential in its authority (including omitted-host URIs such as
 // postgresql://user:pass@/db), a URI query password parameter (including
 // percent-encoded parameter names and passwords containing ';'), a JDBC
-// connection password parameter, or a libpq key=value conninfo password.
+// connection password parameter (or Oracle inline user/pass@ credential), or
+// a libpq key=value conninfo password.
 func hasURICredentials(value string) bool {
 	for offset := 0; ; {
 		i := strings.Index(value[offset:], "://")
@@ -544,14 +545,25 @@ func hasURICredentials(value string) bool {
 		}
 		sep := offset + i
 		offset = sep + 3
-		if !hasURISchemeBefore(value, sep) {
+		scheme, schemeStart, ok := uriSchemeBefore(value, sep)
+		if !ok {
 			continue
 		}
+		isJDBC := isJDBCSubprotocol(value, schemeStart)
+		noFragment := isJDBC || uriSchemeIgnoresFragment(scheme)
 		rest := value[offset:]
-		// Authority stops at path/query/fragment delimiters, whitespace,
-		// or the start of another URI.
+		// Authority stops at path/query delimiters, whitespace, '#' (for
+		// RFC 3986 schemes with fragments), ';' (for jdbc:sqlserver://), or
+		// the start of another URI.
+		authDelims := "/?# \t\r\n"
+		if noFragment {
+			authDelims = "/? \t\r\n"
+			if isJDBC && asciiEqualFold(scheme, "sqlserver") {
+				authDelims = ";/? \t\r\n"
+			}
+		}
 		auth := rest
-		if end := strings.IndexAny(auth, "/?# \t\r\n"); end >= 0 {
+		if end := strings.IndexAny(auth, authDelims); end >= 0 {
 			auth = auth[:end]
 		}
 		if next := strings.Index(auth, "://"); next >= 0 {
@@ -563,10 +575,24 @@ func hasURICredentials(value string) bool {
 				return true
 			}
 		}
-		// URI query string runs from '?' to '#' or whitespace.
+		// JDBC query strings and semicolon properties are handled by
+		// hasJDBCPasswordParam so brace-escaped values are respected.
+		if isJDBC {
+			continue
+		}
+		// For RFC 3986 schemes, URI query string runs from '?' to '#' or
+		// whitespace. For libpq (postgres:// / postgresql://) and other
+		// schemes without URI fragments, '#' is literal and query parameters
+		// may contain spaces (e.g. options=-c search_path=cdm,public).
 		uriEnd := len(rest)
-		if end := strings.IndexAny(rest, "# \t\r\n"); end >= 0 {
-			uriEnd = end
+		if noFragment {
+			if end := strings.IndexAny(rest, "\r\n"); end >= 0 {
+				uriEnd = end
+			}
+		} else {
+			if end := strings.IndexAny(rest, "# \t\r\n"); end >= 0 {
+				uriEnd = end
+			}
 		}
 		if q := strings.IndexByte(rest[:uriEnd], '?'); q >= 0 {
 			if hasURIQueryPasswordParam(rest[q+1 : uriEnd]) {
@@ -583,6 +609,20 @@ func hasURICredentials(value string) bool {
 // are percent-decoded per RFC 3986; malformed percent-encoding in a parameter
 // name with a non-empty value is flagged conservatively.
 func hasURIQueryPasswordParam(query string) bool {
+	return hasURIQueryPasswordParamWithOpts(query, false)
+}
+
+// hasJDBCSubQueryPasswordParam checks a '?' query segment that appears inside
+// an unbraced semicolon-delimited JDBC segment (such as a matrix-parameter URL
+// like jdbc:foo://h/db;opt=1?user=u&password=demo). Unlike top-level
+// hasURIQueryPasswordParam, a malformed percent-escape in a key containing ';'
+// is ignored so a literal '?' followed by '%' in a semicolon property value
+// (e.g. applicationName=foo?100%;user=sa) does not false-positive.
+func hasJDBCSubQueryPasswordParam(query string) bool {
+	return hasURIQueryPasswordParamWithOpts(query, true)
+}
+
+func hasURIQueryPasswordParamWithOpts(query string, ignoreSemicolonKeyErr bool) bool {
 	for _, part := range strings.Split(query, "&") {
 		rawKey, rawVal, hasEq := strings.Cut(part, "=")
 		if !hasEq || rawVal == "" {
@@ -590,6 +630,9 @@ func hasURIQueryPasswordParam(query string) bool {
 		}
 		key, err := url.PathUnescape(rawKey)
 		if err != nil {
+			if ignoreSemicolonKeyErr && strings.ContainsRune(rawKey, ';') {
+				continue
+			}
 			// Conservatively treat a malformed percent-escape in a parameter
 			// name with a non-empty value as potentially hiding a password.
 			return true
@@ -608,37 +651,165 @@ func hasURIQueryPasswordParam(query string) bool {
 
 // hasJDBCPasswordParam reports whether a jdbc: connection string contains a
 // non-empty password parameter in either semicolon-delimited properties (e.g.
-// jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret)
-// or a '?' query string (for JDBC forms without "://").
+// jdbc:sqlserver://h:1433;user=sa;password=p or jdbc:h2:mem:test;pwd=secret,
+// respecting Microsoft SQL Server {…} brace escaping where "}}" escapes '}'),
+// a '?' query string (e.g. jdbc:postgresql://h/db?user=u&password=p), or
+// Oracle inline user/password@ credentials.
 func hasJDBCPasswordParam(value string) bool {
-	lower := strings.ToLower(value)
 	for offset := 0; ; {
-		i := strings.Index(lower[offset:], "jdbc:")
+		i := indexASCIIFold(value[offset:], "jdbc:")
 		if i < 0 {
 			return false
 		}
 		start := offset + i + len("jdbc:")
 		offset = start
 		rest := value[start:]
-		if end := strings.IndexAny(rest, "# \t\r\n"); end >= 0 {
+		if end := strings.IndexAny(rest, "\r\n"); end >= 0 {
 			rest = rest[:end]
 		}
-		beforeQuery, query, hasQuery := strings.Cut(rest, "?")
-		if hasQuery && hasURIQueryPasswordParam(query) {
+		if hasOracleJDBCCredentials(rest) {
 			return true
 		}
-		if semi := strings.IndexByte(beforeQuery, ';'); semi >= 0 {
-			for _, part := range strings.Split(beforeQuery[semi+1:], ";") {
-				rawKey, rawVal, hasEq := strings.Cut(part, "=")
-				if !hasEq || rawVal == "" {
-					continue
-				}
-				if isPasswordParamName(strings.TrimSpace(rawKey)) {
-					return true
-				}
+		q := strings.IndexByte(rest, '?')
+		semi := strings.IndexByte(rest, ';')
+		switch {
+		case q >= 0 && (semi < 0 || q < semi):
+			if hasURIQueryPasswordParam(rest[q+1:]) {
+				return true
+			}
+		case semi >= 0:
+			if hasJDBCSemicolonPasswordParam(rest[semi+1:]) {
+				return true
 			}
 		}
 	}
+}
+
+// hasJDBCSemicolonPasswordParam scans semicolon-delimited JDBC properties
+// respecting Microsoft SQL Server {…} brace escaping (where "}}" inside a
+// braced value represents a literal '}'). Unclosed or malformed braces fail
+// closed by falling back to unbraced ';' scanning.
+func hasJDBCSemicolonPasswordParam(props string) bool {
+	for pos := 0; pos < len(props); {
+		if props[pos] == ';' {
+			pos++
+			continue
+		}
+		keyStart := pos
+		for pos < len(props) && props[pos] != '=' && props[pos] != ';' {
+			pos++
+		}
+		if pos >= len(props) || props[pos] == ';' {
+			if q := strings.IndexByte(props[keyStart:pos], '?'); q >= 0 {
+				if hasJDBCSubQueryPasswordParam(props[keyStart+q+1:]) {
+					return true
+				}
+			}
+			if pos < len(props) {
+				pos++
+			}
+			continue
+		}
+		key := strings.TrimSpace(props[keyStart:pos])
+		pos++ // consume '='
+		valStart := pos
+
+		if valStart < len(props) && props[valStart] == '{' {
+			if unescaped, end, ok := scanJDBCBracedValue(props[valStart:]); ok {
+				if isPasswordParamName(key) && unescaped != "" {
+					return true
+				}
+				pos = valStart + end
+				if pos < len(props) && props[pos] == ';' {
+					pos++
+				}
+				continue
+			}
+		}
+
+		valEnd := valStart
+		for valEnd < len(props) && props[valEnd] != ';' {
+			valEnd++
+		}
+		val := props[valStart:valEnd]
+		if isPasswordParamName(key) && val != "" {
+			return true
+		}
+		if q := strings.IndexByte(val, '?'); q >= 0 {
+			if hasJDBCSubQueryPasswordParam(props[valStart+q+1:]) {
+				return true
+			}
+		}
+		pos = valEnd
+		if pos < len(props) && props[pos] == ';' {
+			pos++
+		}
+	}
+	return false
+}
+
+// scanJDBCBracedValue scans a SQL Server JDBC {…} brace-escaped value
+// starting at s[0] == '{', where "}}" represents a literal '}'.
+// It returns the unescaped value, the index of the next ';' (or len(s)), and
+// ok=true when a closing '}' is found followed only by optional ASCII
+// whitespace before ';' or end-of-string.
+func scanJDBCBracedValue(s string) (unescaped string, next int, ok bool) {
+	if len(s) == 0 || s[0] != '{' {
+		return "", 0, false
+	}
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		if s[i] == '}' {
+			if i+1 < len(s) && s[i+1] == '}' {
+				b.WriteByte('}')
+				i++
+				continue
+			}
+			end := i + 1
+			for end < len(s) && isASCIIWhitespace(s[end]) {
+				end++
+			}
+			if end == len(s) || s[end] == ';' {
+				return b.String(), end, true
+			}
+			return "", 0, false
+		}
+		b.WriteByte(s[i])
+	}
+	return "", 0, false
+}
+
+// hasOracleJDBCCredentials reports whether a JDBC string after "jdbc:" is an
+// Oracle JDBC URL with inline user/password@ credentials (such as
+// jdbc:oracle:thin:scott/tiger@//host:1521/service or
+// jdbc:oracle:thin:scott/tiger@host:1521:orcl).
+func hasOracleJDBCCredentials(rest string) bool {
+	if !asciiHasPrefixFold(rest, "oracle:") {
+		return false
+	}
+	afterOracle := rest[len("oracle:"):]
+	colon := strings.IndexByte(afterOracle, ':')
+	if colon <= 0 {
+		return false
+	}
+	credsAndTarget := afterOracle[colon+1:]
+	if credsAndTarget == "" || credsAndTarget[0] == '@' {
+		return false
+	}
+	head := credsAndTarget
+	if end := strings.IndexAny(head, "?( \t\r\n"); end >= 0 {
+		head = head[:end]
+	}
+	at := strings.LastIndexByte(head, '@')
+	if at <= 0 {
+		return false
+	}
+	userPass := head[:at]
+	if strings.Contains(userPass, "://") {
+		return false
+	}
+	_, pass, hasSlash := strings.Cut(userPass, "/")
+	return hasSlash && pass != ""
 }
 
 // hasConninfoPasswordParam reports whether value is a libpq-style
@@ -711,11 +882,10 @@ func hasConninfoPasswordParam(value string) bool {
 }
 
 func isPasswordParamName(name string) bool {
-	switch strings.ToLower(name) {
-	case "password", "pwd", "passwd", "sslpassword":
-		return true
-	}
-	return false
+	return asciiEqualFold(name, "password") ||
+		asciiEqualFold(name, "pwd") ||
+		asciiEqualFold(name, "passwd") ||
+		asciiEqualFold(name, "sslpassword")
 }
 
 func isASCIIWhitespace(c byte) bool {
@@ -740,10 +910,11 @@ func isConninfoKeyword(s string) bool {
 	return true
 }
 
-// hasURISchemeBefore reports whether value[:sep] ends with a URI scheme
-// token containing at least one ASCII letter.
-func hasURISchemeBefore(value string, sep int) bool {
-	start := sep
+// uriSchemeBefore returns the ASCII URI scheme token immediately before
+// value[sep] and its start offset, or ("", 0, false) if value[:sep] does not
+// end with a scheme containing at least one ASCII letter.
+func uriSchemeBefore(value string, sep int) (scheme string, start int, ok bool) {
+	start = sep
 	hasLetter := false
 	for start > 0 && isURISchemeChar(value[start-1]) {
 		start--
@@ -752,7 +923,88 @@ func hasURISchemeBefore(value string, sep int) bool {
 			hasLetter = true
 		}
 	}
-	return start < sep && hasLetter
+	if start == sep || !hasLetter {
+		return "", 0, false
+	}
+	return value[start:sep], start, true
+}
+
+// isJDBCSubprotocol reports whether the URI scheme starting at value[schemeStart]
+// is preceded by a "jdbc:" prefix (including multi-segment prefixes such as
+// "jdbc:jtds:").
+func isJDBCSubprotocol(value string, schemeStart int) bool {
+	pos := schemeStart
+	for pos > 0 && value[pos-1] == ':' {
+		end := pos - 1
+		start := end
+		for start > 0 && isURISchemeChar(value[start-1]) {
+			start--
+		}
+		if asciiEqualFold(value[start:end], "jdbc") {
+			return true
+		}
+		pos = start
+	}
+	return false
+}
+
+// uriSchemeIgnoresFragment reports whether scheme is a database or datastore
+// URI scheme whose parser (such as PostgreSQL libpq) does not treat '#' as an
+// RFC 3986 fragment delimiter.
+func uriSchemeIgnoresFragment(scheme string) bool {
+	return asciiEqualFold(scheme, "postgres") ||
+		asciiEqualFold(scheme, "postgresql") ||
+		asciiHasPrefixFold(scheme, "postgres+") ||
+		asciiHasPrefixFold(scheme, "postgresql+") ||
+		asciiEqualFold(scheme, "mysql") ||
+		asciiEqualFold(scheme, "mariadb") ||
+		asciiEqualFold(scheme, "mssql") ||
+		asciiEqualFold(scheme, "sqlserver") ||
+		asciiEqualFold(scheme, "redis") ||
+		asciiEqualFold(scheme, "rediss") ||
+		asciiEqualFold(scheme, "mongodb") ||
+		asciiEqualFold(scheme, "mongodb+srv") ||
+		asciiEqualFold(scheme, "amqp") ||
+		asciiEqualFold(scheme, "amqps")
+}
+
+// indexASCIIFold returns the byte index of the first ASCII case-insensitive
+// occurrence of asciiNeedle in s, or -1. Operating directly on UTF-8 bytes
+// avoids byte-offset mismatches from Unicode case conversion (e.g. U+023A).
+func indexASCIIFold(s, asciiNeedle string) int {
+	n := len(asciiNeedle)
+	if n == 0 {
+		return 0
+	}
+	for i := 0; i+n <= len(s); i++ {
+		if asciiEqualFold(s[i:i+n], asciiNeedle) {
+			return i
+		}
+	}
+	return -1
+}
+
+func asciiHasPrefixFold(s, asciiPrefix string) bool {
+	return len(s) >= len(asciiPrefix) && asciiEqualFold(s[:len(asciiPrefix)], asciiPrefix)
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 func isURISchemeChar(c byte) bool {

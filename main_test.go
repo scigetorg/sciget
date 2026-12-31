@@ -2118,6 +2118,29 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 				t.Errorf("libpq credential dry-run leaked %q: stdout=%q", leaked, out.String())
 			}
 		}
+
+		// SQL Server braced JDBC values with spaces and PostgreSQL '#' URIs
+		// are filtered, while a braced non-password JDBC value stays allowed.
+		t.Setenv("PGDATABASE", "postgresql://alice:de#mo@/omop")
+		t.Setenv("CUSTOM_ENDPOINT", "postgresql://db/omop?application_name=a#b&password=hashpw")
+		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h;applicationName={My App};user=sa;password=bracepw")
+		t.Setenv("WEBAPI_URL", "jdbc:sqlserver://h;applicationName={foo;password=example};user=sa")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("braced JDBC/libpq hash dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("braced JDBC/libpq hash dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"de#mo", "hashpw", "bracepw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("braced JDBC/libpq hash dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:sqlserver://h;applicationName={foo;password=example};user=sa'") {
+			t.Errorf("safe braced JDBC URL missing from dry-run: %q", out.String())
+		}
 		t.Setenv("PGDATABASE", "")
 
 		// Safe URL without credentials IS forwarded.
