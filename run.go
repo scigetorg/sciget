@@ -329,22 +329,37 @@ var (
 )
 
 // secretEnvName reports whether name looks like a credential or secret
-// variable that catalog metadata should not forward. File-path selectors
-// such as PGPASSFILE are intentionally not matched.
+// variable that catalog metadata should not forward. Credential-file
+// selectors such as KUBECONFIG, NETRC, KRB5CCNAME,
+// GOOGLE_APPLICATION_CREDENTIALS, and PGSSLKEY are blocked; non-secret
+// certificate or config file pointers such as PGSSLCERT, PGSSLROOTCERT,
+// PGSERVICEFILE, and PGPASSFILE are kept allowed.
 func secretEnvName(name string) bool {
 	upper := strings.ToUpper(name)
-	words := strings.FieldsFunc(upper, func(r rune) bool { return r == '_' })
-	if len(words) > 0 && words[len(words)-1] == "PASS" {
+	rawWords := strings.FieldsFunc(upper, func(r rune) bool { return r == '_' })
+	words := make([]string, len(rawWords))
+	lastWord := ""
+	for i, raw := range rawWords {
+		w := strings.TrimRight(raw, "0123456789")
+		words[i] = w
+		if w != "" {
+			lastWord = w
+		}
+	}
+	if lastWord == "PASS" {
 		return true
 	}
 	for i, word := range words {
+		if word == "" {
+			continue
+		}
 		if slices.Contains(secretEnvWords, word) {
 			return true
 		}
 		if slices.ContainsFunc(secretEnvWordSuffixes, func(s string) bool { return strings.HasSuffix(word, s) }) {
 			return true
 		}
-		if i+1 < len(words) && isSecretEnvPair(word, words[i+1]) {
+		if i+1 < len(words) && words[i+1] != "" && isSecretEnvPair(word, words[i+1]) {
 			return true
 		}
 	}
@@ -356,7 +371,7 @@ func secretEnvName(name string) bool {
 // of trailing suffixes such as _PROD, _1, or _RO.
 func isSecretEnvPair(a, b string) bool {
 	switch b {
-	case "KEY":
+	case "KEY", "KEYS":
 		return slices.Contains(secretKeyPrefixes, a)
 	case "URL", "URI":
 		return slices.Contains(secretURLPrefixes, a)
@@ -373,7 +388,7 @@ var (
 		"KRB5CCNAME", "KUBECONFIG", "NETRC", "PAT", "PWD",
 	}
 	secretEnvWordSuffixes = []string{
-		"PASSWORD", "PASSWD", "PASSPHRASE",
+		"PASSWORD", "PASSWORDS", "PASSWD", "PASSPHRASE",
 		"SECRET", "SECRETS", "TOKEN", "TOKENS",
 		"CREDENTIAL", "CREDENTIALS",
 		"APIKEY", "SECRETKEY", "PRIVATEKEY", "PRIVKEY", "ACCESSKEY",
@@ -382,6 +397,7 @@ var (
 		"CERTKEY", "STORAGEKEY", "ACCOUNTKEY", "DEPLOYKEY", "LICENSEKEY",
 		"PGPASS", "PGSSLKEYPASS", "DBPASS", "PGSSLKEY",
 		"CONNECTIONSTRING", "CONNSTRING", "DATABASEURL", "DATABASEURI",
+		"DBURL", "DBURI", "PGURL", "PGURI",
 	}
 	secretKeyPrefixes = []string{
 		"API", "ACCESS", "SECRET", "PRIVATE", "SIGNING", "ENCRYPTION",
@@ -391,7 +407,7 @@ var (
 		"CLIENT", "WEBHOOK", "CONSUMER",
 	}
 	secretURLPrefixes = []string{
-		"DATABASE", "DB", "SQLALCHEMY", "JDBC", "ODBC",
+		"DATABASE", "DATASOURCE", "DB", "SQLALCHEMY", "JDBC", "ODBC",
 		"REDIS", "REDISS", "VALKEY",
 		"POSTGRES", "POSTGRESQL", "PG",
 		"MYSQL", "MARIADB", "MSSQL", "SQLSERVER", "ORACLE",
@@ -515,12 +531,13 @@ func envArgs(s launchSettings) ([]string, []envVar, error) {
 }
 
 // hasURICredentials reports whether value contains a URI with an embedded
-// credential in its authority (scheme://user:pass@host).
+// credential in its authority (scheme://user:pass@host) or a URI/JDBC
+// password query/connection parameter ([?&;]password= or [?&;]pwd=).
 func hasURICredentials(value string) bool {
 	for offset := 0; ; {
 		i := strings.Index(value[offset:], "://")
 		if i < 0 {
-			return false
+			break
 		}
 		sep := offset + i
 		offset = sep + 3
@@ -545,6 +562,35 @@ func hasURICredentials(value string) bool {
 			return true
 		}
 	}
+	return hasURIPasswordParam(value)
+}
+
+// hasURIPasswordParam reports whether a URI or JDBC connection string
+// contains a non-empty password= or pwd= parameter after ?, &, or ;.
+func hasURIPasswordParam(value string) bool {
+	lower := strings.ToLower(value)
+	if !strings.Contains(lower, "://") && !strings.Contains(lower, "jdbc:") {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		if lower[i] != '?' && lower[i] != '&' && lower[i] != ';' {
+			continue
+		}
+		rest := lower[i+1:]
+		var after string
+		switch {
+		case strings.HasPrefix(rest, "password="):
+			after = rest[len("password="):]
+		case strings.HasPrefix(rest, "pwd="):
+			after = rest[len("pwd="):]
+		default:
+			continue
+		}
+		if len(after) > 0 && !strings.ContainsRune("&;# \t\r\n", rune(after[0])) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasURISchemeBefore reports whether value[:sep] ends with a URI scheme

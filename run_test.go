@@ -716,7 +716,7 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 		"WHITERABBIT_EXTRA_JDBC_DIR", "WHITERABBIT_HEAP",
 		"DBT_PROFILES_DIR",
 		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSSLMODE", "PGPASSFILE",
-		"PGSSLROOTCERT", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+		"PGSSLCERT", "PGSSLROOTCERT", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
 		"WEBAPI_URL", "OMOP_WEBAPI_URL", "OMOP_ATLAS_URL", "PUBLIC_URL", "BASE_URL",
 		"OHDSI_SHINY_PORT", "OHDSI_SHINY_HOST", "NEURODESK_WEBAPP_PORT",
 		"EUNOMIA_DATA_FOLDER", "DATABASECONNECTOR_JAR_FOLDER", "SYNTHEA_HEAP",
@@ -724,7 +724,7 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 		"AWS_REGION", "AWS_PROFILE", "DOCKER_HOST", "GITHUB_WORKSPACE",
 		"PATIENT_COUNT", "PATCH_LEVEL", "PATTERN_DIR", "TWO_PASS_MODE",
 		"CREDIT_LIMIT", "CREDITED", "PASS_THROUGH", "BYPASS_CACHE",
-		"PUBLIC_KEY", "PRIMARY_KEY", "TOKENIZER",
+		"PUBLIC_KEY", "PRIMARY_KEY", "TOKENIZER", "WEBAPI_URL2", "_123",
 	}
 	for _, name := range allowed {
 		if !catalogPassEnvAllowed(name) {
@@ -781,6 +781,12 @@ func TestCatalogPassEnvAllowed(t *testing.T) {
 		"JWT", "AUTH_JWT_1", "COOKIES", "HTTP_COOKIES_1",
 		"CRED", "CREDS", "DB_CRED_PROD", "AWS_CREDS_1",
 		"KUBECONFIG_PROD", "MY_NETRC_1", "KRB5CCNAME_PROD",
+		// Trailing-digit tokens, plural keys/passwords, datasource and compact DB URLs
+		"PASSWORD1", "DB_PASSWORD1", "PASSWORDS", "DB_PASSWORDS", "MY_PASSWORDS_1",
+		"TOKEN2", "API_KEY2", "PASS_1", "MY_PASS_2", "OMOP_DB_URL1",
+		"API_KEYS", "PRIVATE_KEYS", "ACCESS_KEYS", "API_KEYS_1",
+		"DATASOURCE_URL", "SPRING_DATASOURCE_URL", "DATASOURCE_URI_2",
+		"DBURL", "MY_DBURL_1", "DBURI", "PGURL", "PGURL2", "PGURI",
 		// Reserved host / runtime / CA / glibc / R injection variables
 		"PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "GLIBC_TUNABLES", "glibc_tunables",
 		"APPTAINER_BIND", "SINGULARITY_BIND", "SCIGET_CONFIG", "BASH_ENV",
@@ -817,6 +823,13 @@ func TestHasURICredentials(t *testing.T) {
 		"https://safe.example.org:8443,postgres://u:p@h/db",
 		"https://user:pass@[::1]:8443/path",
 		"-uhttps://u:p@h/db",
+		"jdbc:postgresql://h/db?user=u&password=p",
+		"jdbc:sqlserver://h:1433;user=sa;password=p",
+		"JDBC:SQLSERVER://h:1433;USER=sa;PASSWORD=p",
+		"jdbc:h2:mem:test;pwd=secret",
+		"postgres://h/db?password=p",
+		"postgres://h/db?user=u&PWD=p",
+		"https://example.org/login?password=&pwd=secret",
 	}
 	for _, value := range withCreds {
 		if !hasURICredentials(value) {
@@ -829,6 +842,12 @@ func TestHasURICredentials(t *testing.T) {
 		"https://example.org:8443/path",
 		"https://example.org:8443/path?email=alice@example.org",
 		"https://example.org:8443/path#user:pass@host",
+		"https://example.org/reset?password_policy=strict",
+		"https://example.org/login?password=",
+		"https://example.org/login?password=&user=alice",
+		"jdbc:sqlserver://h:1433;password=;user=sa",
+		"https://example.org/login?password=#frag",
+		"https://example.org/login?password= --other",
 		"https://user@example.org:8443/path",
 		"https://example.org:8443 --email alice@example.org",
 		"https://a.example.org:8443,https://b.example.org:9443",

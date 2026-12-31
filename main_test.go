@@ -2050,7 +2050,30 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 			t.Errorf("dry-run dropped safe PGOPTIONS: %q", out.String())
 		}
 
+		// JDBC password parameters on catalog-sourced vars are also skipped silently.
+		t.Setenv("CUSTOM_ENDPOINT", "jdbc:postgresql://h/db?user=u&password=jdbcpw")
+		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h:1433;user=sa;password=mssqlpw")
+		t.Setenv("WEBAPI_URL", "https://example.org/reset?password_policy=strict")
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
+			t.Fatalf("JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("JDBC dry-run stderr = %q, want empty", errBuf.String())
+		}
+		for _, leaked := range []string{"jdbcpw", "mssqlpw", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
+			if strings.Contains(out.String(), leaked) {
+				t.Errorf("JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=https://example.org/reset?password_policy=strict'") {
+			t.Errorf("safe password_policy URL missing from dry-run: %q", out.String())
+		}
+
 		// Safe URL without credentials IS forwarded.
+		t.Setenv("CUSTOM_ENDPOINT", "postgres://u:superpw@h/db")
+		t.Setenv("REDIS_ENDPOINT", "--dsn=redis://:redispw@h:6379/0")
 		t.Setenv("WEBAPI_URL", "https://example.org:8443/path")
 		out.Reset()
 		errBuf.Reset()

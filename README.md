@@ -118,7 +118,8 @@ Containers run with Apptainer's `--cleanenv`, forwarding only non-empty
 variables listed in `apptainer_pass_env` (default `["DISPLAY"]`) plus, when
 `use_catalog_args` is `true`, any allowed names requested by the container's
 catalog (`passEnv`) or entry (`pass_env`). `sciget info` shows a container's
-catalog variables, including any that were skipped or disabled.
+catalog variables, including any that were skipped by name or disabled;
+embedded URI-credential filtering inspects runtime values at launch time.
 
 - **Comma-containing values and `--dry-run`:** Values without commas are
   passed via `--env NAME=VALUE`. Values containing commas (for example
@@ -140,15 +141,18 @@ catalog variables, including any that were skipped or disabled.
   host/runtime variables (such as `PATH`, `LD_*`, `GLIBC_TUNABLES`,
   `APPTAINER*`, `JAVA_*`, `PYTHON*`, `R_HOME`, `R_DEFAULT_PACKAGES`,
   `R_LIBS*`, `R_PROFILE*`, `R_ENVIRON*`, `R_MAKEVARS*`, `R_CHECK_ENVIRON`,
-  `HTTP_PROXY`, `SSL_CERT_*`, `*_CA_BUNDLE`) and credential-like names (such
-  as `PGPASSWORD`, `*_PASSWORD`, `*_PASS`, `*_PWD`, `*_SECRET`, `*_TOKEN`,
-  `*_KEY` credential patterns, `*_DATABASE_URL`, `*_DB_URL`, DB/ORM/broker
-  URLs, `*_CONNECTION_STRING`, `*_DSN`, including with trailing suffixes such
-  as `_PROD` or `_RO`) when requested by a catalog. As a further safeguard,
-  catalog-requested variables whose runtime value contains embedded URI
-  credentials (`scheme://user:pass@host`) are skipped silently. Users and
-  admins can still forward site-specific variables (for example `HTTP_PROXY`
-  or `SSL_CERT_FILE`) via `apptainer_pass_env`, or disable catalog-supplied
+  `HTTP_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`) and credential-like names (such as
+  `PGPASSWORD`, `*_PASSWORD`, `*_PASS` and credential-prefixed `*_PASS_*`
+  such as `DB_PASS_PROD`, `*_PWD`, `*_SECRET`, `*_TOKEN`, `*_KEY` credential
+  patterns, `*_DATABASE_URL`, `*_DB_URL`, DB/ORM/broker URLs,
+  `*_CONNECTION_STRING`, `*_DSN`, including with trailing suffixes such as
+  `_PROD`, `_RO`, or digits) when requested by a catalog. As a further
+  safeguard at launch time, catalog-requested variables whose runtime value
+  contains embedded URI credentials (`scheme://user:pass@host`) or URI/JDBC
+  `password=`/`pwd=` parameters are skipped silently. Users and admins can
+  still forward site-specific variables (for example `HTTP_PROXY` or
+  `SSL_CERT_FILE`) via `apptainer_pass_env`, or disable catalog-supplied
   arguments and variables with `sciget config set use_catalog_args false`.
 - **Database credentials and host paths:** Prefer permission-restricted
   (`0600`) credential files such as `PGPASSFILE` rather than `PGPASSWORD`.
@@ -161,10 +165,11 @@ catalog variables, including any that were skipped or disabled.
   defaults and `APPTAINERENV_*`. Comma-containing values forwarded through
   `APPTAINERENV_*`/`SINGULARITYENV_*` override container image defaults and
   any inherited `APPTAINERENV_*`/`SINGULARITYENV_*` for that variable, while
-  explicit `--env` flags in `apptainer_extra_args` or catalog `apptainer_args`
-  still take precedence. Command discovery (`sciget install` and sessions)
-  strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides do not
-  pollute cached command lists.
+  explicit `--env`, `--env-file`, and `APPTAINER_ENV_FILE` overrides (for
+  example via `apptainer_extra_args`, catalog `apptainer_args`, or the host
+  environment) still take precedence. Command discovery (`sciget install` and
+  sessions) strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides
+  do not pollute cached command lists.
 
 A catalog name can be almost any text: it must not start with "." or "-",
 start or end with a space, or have "/", "\\", "..", ":" or a control
