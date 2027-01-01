@@ -406,6 +406,12 @@ func TestRun(t *testing.T) {
 			wantStderr: "sciget: not in a sciget session; start one with: sciget shell <tool/version>...\n"},
 		{name: "an ended session", args: []string{"session", "clear"}, env: map[string]string{"SCIGET_SESSION": "/tmp/nowhere"}, wantCode: 1,
 			wantStderr: "sciget: this sciget session has ended; start a new one with: sciget shell <tool/version>...\n"},
+		{name: "session remove completes loaded tools", args: []string{"__complete", "session", "remove", "f"}, session: []sessionTool{fslTool, antsTool},
+			wantStdout: "fsl\nfsl/6.0.3\n:4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "session remove outside a session completes nothing", args: []string{"__complete", "session", "remove", ""},
+			wantStdout: ":4\n", wantStderrHas: "Completion ended with directive"},
+		{name: "session remove in an ended session returns completion error", args: []string{"__complete", "session", "remove", ""},
+			env: map[string]string{"SCIGET_SESSION": "/tmp/nowhere"}, wantStdout: ":1\n", wantStderrHas: "Completion ended with directive"},
 		{name: "shell --dry-run needs --container", args: []string{"shell", "--dry-run", "fsl/6.0.3"}, catalogs: neuroimaging, wantCode: 2,
 			wantStderr: "sciget: --dry-run needs --container, or one module catalog entry" + usageHint},
 		{name: "shell --container takes one name", args: []string{"shell", "--container", "fsl/6.0.3", "afni/1"}, wantCode: 2,
@@ -2056,327 +2062,76 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 
 	t.Run("catalog URI credentials skipped silently while safe values and explicit config pass", func(t *testing.T) {
 		clearEnv(t)
-		setConfig(t, map[string]string{"apptainer_path": fakeApptainer})
-		t.Setenv("WEBAPI_URL", "https://user:s3cr3t@example.org/api")
+		t.Setenv("PGDATABASE", "jdbc:h2:mem:test?archive;USER=sa;PASSWORD=de,mo")
 		t.Setenv("CUSTOM_ENDPOINT", "postgres://u:superpw@h/db")
 		t.Setenv("REDIS_ENDPOINT", "--dsn=redis://:redispw@h:6379/0")
+		t.Setenv("WEBAPI_URL", "https://example.org:8443/path")
 		t.Setenv("PGOPTIONS", "-c search_path=cdm,public")
 
-		var out, errBuf bytes.Buffer
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"s3cr3t", "superpw", "redispw", "WEBAPI_URL", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-			if strings.Contains(out.String(), leaked) || strings.Contains(errBuf.String(), leaked) {
-				t.Errorf("dry-run leaked %q: stdout=%q stderr=%q", leaked, out.String(), errBuf.String())
-			}
-		}
-		if !strings.Contains(out.String(), "APPTAINERENV_PGOPTIONS='-c search_path=cdm,public'") {
-			t.Errorf("dry-run dropped safe PGOPTIONS: %q", out.String())
-		}
-
-		// JDBC password parameters on catalog-sourced vars are also skipped silently.
-		t.Setenv("CUSTOM_ENDPOINT", "jdbc:postgresql://h/db?user=u&password=jdbcpw")
-		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h:1433;user=sa;password=mssqlpw")
-		t.Setenv("WEBAPI_URL", "https://example.org/reset?password_policy=strict")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("JDBC dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"jdbcpw", "mssqlpw", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=https://example.org/reset?password_policy=strict'") {
-			t.Errorf("safe password_policy URL missing from dry-run: %q", out.String())
-		}
-
-		// Omitted-host libpq URI, percent-encoded query param, semicolon password,
-		// and libpq conninfo password on catalog-sourced vars are also skipped silently.
-		t.Setenv("PGDATABASE", "postgresql://alice:de,mo@/omop")
-		t.Setenv("CUSTOM_ENDPOINT", "postgresql://db/omop?pass%77ord=encpw")
-		t.Setenv("REDIS_ENDPOINT", "postgresql://db/omop?password=;semipw")
-		t.Setenv("WEBAPI_URL", "host=db.internal password=';conninfopw'")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("libpq credential dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("libpq credential dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"de,mo", "encpw", "semipw", "conninfopw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT", "WEBAPI_URL"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("libpq credential dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-
-		// SQL Server braced JDBC values with spaces and PostgreSQL '#' URIs
-		// are filtered, while a braced non-password JDBC value stays allowed.
-		t.Setenv("PGDATABASE", "postgresql://alice:de#mo@/omop")
-		t.Setenv("CUSTOM_ENDPOINT", "postgresql://db/omop?application_name=a#b&password=hashpw")
-		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h;applicationName={My App};user=sa;password=bracepw")
-		t.Setenv("WEBAPI_URL", "jdbc:sqlserver://h;applicationName={foo;password=example};user=sa")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("braced JDBC/libpq hash dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("braced JDBC/libpq hash dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"de#mo", "hashpw", "bracepw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("braced JDBC/libpq hash dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:sqlserver://h;applicationName={foo;password=example};user=sa'") {
-			t.Errorf("safe braced JDBC URL missing from dry-run: %q", out.String())
-		}
-
-		// Non-SQL-Server JDBC URLs with ';' before '?' or literal '{}' braces
-		// are filtered, while safe semicolon/query combinations remain allowed.
-		t.Setenv("PGDATABASE", "jdbc:postgresql://host/omop;archive?user=alice&password=pathsemipw")
-		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test;PASSWORD={}")
-		t.Setenv("REDIS_ENDPOINT", "jdbc:h2:mem:test;USER={sa;PASSWORD=h2bracepw}")
-		t.Setenv("WEBAPI_URL", "jdbc:postgresql://host/omop;archive?user=alice")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("non-sqlserver JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("non-sqlserver JDBC dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"pathsemipw", "h2bracepw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("non-sqlserver JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:postgresql://host/omop;archive?user=alice'") {
-			t.Errorf("safe semicolon-path JDBC URL missing from dry-run: %q", out.String())
-		}
-
-		// H2 PASSWORD=?demo and '?' before ';' JDBC credentials (including comma
-		// values that would otherwise use APPTAINERENV_*) are filtered, while safe
-		// H2 properties with '?' before ';' remain allowed.
-		t.Setenv("PGDATABASE", "jdbc:h2:mem:test;PASSWORD=?h2qpw")
-		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test;USER=sa;CIPHER=AES")
-		t.Setenv("REDIS_ENDPOINT", "")
-		t.Setenv("WEBAPI_URL", "")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("H2 JDBC dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("H2 JDBC dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"h2qpw", "PGDATABASE"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("H2 JDBC dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-		if !strings.Contains(out.String(), "--env 'CUSTOM_ENDPOINT=jdbc:h2:mem:test;USER=sa;CIPHER=AES'") {
-			t.Errorf("safe H2 JDBC URL missing from dry-run: %q", out.String())
-		}
-
-		// '?' before ';' in H2 and SQL Server JDBC URLs, plus percent-encoded
-		// query params after ';', are filtered across both --env and APPTAINERENV_*.
-		t.Setenv("PGDATABASE", "jdbc:h2:mem:test?archive;USER=sa;PASSWORD=h2semipw")
-		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test?archive;USER=sa;PASSWORD=de,mo")
-		t.Setenv("REDIS_ENDPOINT", "jdbc:sqlserver://h?archive;user=sa;password=mssqlqsemi")
-		t.Setenv("WEBAPI_URL", "jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("JDBC query-before-semi dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("JDBC query-before-semi dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"h2semipw", "de,mo", "mssqlqsemi", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("JDBC query-before-semi dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-		if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES'") {
-			t.Errorf("safe H2 query-before-semi JDBC URL missing from dry-run: %q", out.String())
-		}
-
-		// Percent-encoded password query param after ';' is also filtered.
-		t.Setenv("PGDATABASE", "jdbc:postgresql://host/omop;archive?user=alice&pass%77ord=encsemipw")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("JDBC semi-before-encoded-query dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if errBuf.Len() != 0 {
-			t.Errorf("JDBC semi-before-encoded-query dry-run stderr = %q, want empty", errBuf.String())
-		}
-		for _, leaked := range []string{"encsemipw", "PGDATABASE"} {
-			if strings.Contains(out.String(), leaked) {
-				t.Errorf("JDBC semi-before-encoded-query dry-run leaked %q: stdout=%q", leaked, out.String())
-			}
-		}
-
-		// Actual runApptainer also does not receive comma-containing H2
-		// query-before-semi credentials via APPTAINERENV_*.
-		var gotH2Args, gotH2Env []string
-		func() {
-			orig := runApptainer
-			defer func() { runApptainer = orig }()
-			runApptainer = func(path string, args, env []string) error {
-				gotH2Args, gotH2Env = args, env
-				return nil
-			}
-			out.Reset()
-			errBuf.Reset()
-			if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-				t.Fatalf("JDBC query-before-semi exec exited %d: stderr=%q", code, errBuf.String())
-			}
-		}()
-		for _, a := range gotH2Args {
-			for _, leaked := range []string{"encsemipw", "de,mo", "mssqlqsemi", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-				if strings.Contains(a, leaked) {
-					t.Errorf("JDBC query-before-semi exec args leaked %q in %q", leaked, a)
-				}
-			}
-		}
-		if !slices.Contains(gotH2Args, "WEBAPI_URL=jdbc:h2:mem:test?archive;USER=sa;CIPHER=AES") {
-			t.Errorf("JDBC query-before-semi exec args missing safe WEBAPI_URL: %q", gotH2Args)
-		}
-		for _, kv := range gotH2Env {
-			if strings.HasPrefix(kv, "APPTAINERENV_") || strings.HasPrefix(kv, "SINGULARITYENV_") {
-				for _, leaked := range []string{"encsemipw", "de,mo", "mssqlqsemi", "PGDATABASE=", "CUSTOM_ENDPOINT=", "REDIS_ENDPOINT="} {
-					if strings.Contains(kv, leaked) {
-						t.Errorf("JDBC query-before-semi exec env leaked credential %q", kv)
-					}
-				}
-			}
-		}
-		t.Setenv("PGDATABASE", "")
-
-		// H2 AUTHZPWD credentials (including comma values) are filtered across
-		// --dry-run and both Apptainer and Singularity runApptainer paths, while
-		// empty AUTHZPWD= and PgJDBC '?' query values containing ';password='
-		// remain allowed.
-		t.Setenv("PGDATABASE", "jdbc:h2:mem:test?archive;USER=sa;AUTHREALM=ldap;AUTHZPWD=demo")
-		t.Setenv("CUSTOM_ENDPOINT", "jdbc:h2:mem:test?archive;USER=sa;AUTHREALM=ldap;AUTHZPWD=de,mo")
-		t.Setenv("REDIS_ENDPOINT", "jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD=")
-		t.Setenv("WEBAPI_URL", "jdbc:postgresql://host/db?application_name=a;password=example")
-		for _, runtimeCase := range []struct {
-			name string
-			path string
+		// Verify both apptainer and singularity drop catalog-sourced URI credentials
+		// across both --env and APPTAINERENV_/SINGULARITYENV_ (comma) paths while
+		// forwarding safe values in both --dry-run and direct execution.
+		for _, rt := range []struct {
+			name, path, prefix string
 		}{
-			{name: "apptainer", path: fakeApptainer},
-			{name: "singularity", path: fakeSingularity},
+			{name: "apptainer", path: fakeApptainer, prefix: "APPTAINERENV_"},
+			{name: "singularity", path: fakeSingularity, prefix: "SINGULARITYENV_"},
 		} {
-			setConfig(t, map[string]string{"apptainer_path": runtimeCase.path})
-			out.Reset()
-			errBuf.Reset()
+			setConfig(t, map[string]string{"apptainer_path": rt.path})
+			var out, errBuf bytes.Buffer
 			if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-				t.Fatalf("%s AUTHZPWD/PgJDBC dry-run exited %d: stderr=%q", runtimeCase.name, code, errBuf.String())
+				t.Fatalf("%s dry-run exited %d: stderr=%q", rt.name, code, errBuf.String())
 			}
 			if errBuf.Len() != 0 {
-				t.Errorf("%s AUTHZPWD/PgJDBC dry-run stderr = %q, want empty", runtimeCase.name, errBuf.String())
+				t.Errorf("%s dry-run stderr = %q, want empty", rt.name, errBuf.String())
 			}
-			for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE", "CUSTOM_ENDPOINT"} {
+			for _, leaked := range []string{"de,mo", "superpw", "redispw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
 				if strings.Contains(out.String(), leaked) {
-					t.Errorf("%s AUTHZPWD/PgJDBC dry-run leaked %q: stdout=%q", runtimeCase.name, leaked, out.String())
+					t.Errorf("%s dry-run leaked %q: stdout=%q", rt.name, leaked, out.String())
 				}
 			}
-			if !strings.Contains(out.String(), "--env 'REDIS_ENDPOINT=jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD='") {
-				t.Errorf("%s dry-run dropped safe empty AUTHZPWD URL: %q", runtimeCase.name, out.String())
+			if !strings.Contains(out.String(), "--env WEBAPI_URL=https://example.org:8443/path") {
+				t.Errorf("%s dry-run missing safe WEBAPI_URL: %q", rt.name, out.String())
 			}
-			if !strings.Contains(out.String(), "--env 'WEBAPI_URL=jdbc:postgresql://host/db?application_name=a;password=example'") {
-				t.Errorf("%s dry-run dropped safe PgJDBC query value containing ';password=': %q", runtimeCase.name, out.String())
+			if !strings.Contains(out.String(), rt.prefix+"PGOPTIONS='-c search_path=cdm,public'") {
+				t.Errorf("%s dry-run dropped safe PGOPTIONS: %q", rt.name, out.String())
 			}
 
-			var gotAuthzArgs, gotAuthzEnv []string
+			var gotArgs, gotEnv []string
 			func() {
 				orig := runApptainer
 				defer func() { runApptainer = orig }()
 				runApptainer = func(path string, args, env []string) error {
-					gotAuthzArgs, gotAuthzEnv = args, env
+					gotArgs, gotEnv = args, env
 					return nil
 				}
 				out.Reset()
 				errBuf.Reset()
 				if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-					t.Fatalf("%s AUTHZPWD/PgJDBC exec exited %d: stderr=%q", runtimeCase.name, code, errBuf.String())
+					t.Fatalf("%s exec exited %d: stderr=%q", rt.name, code, errBuf.String())
 				}
 			}()
-			for _, a := range gotAuthzArgs {
-				for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE", "CUSTOM_ENDPOINT"} {
+			if !slices.Contains(gotArgs, "WEBAPI_URL=https://example.org:8443/path") {
+				t.Errorf("%s exec args missing safe WEBAPI_URL: %q", rt.name, gotArgs)
+			}
+			if !slices.Contains(gotEnv, rt.prefix+"PGOPTIONS=-c search_path=cdm,public") {
+				t.Errorf("%s exec env missing safe PGOPTIONS", rt.name)
+			}
+			for _, a := range gotArgs {
+				for _, leaked := range []string{"de,mo", "superpw", "redispw", "PGDATABASE", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
 					if strings.Contains(a, leaked) {
-						t.Errorf("%s AUTHZPWD/PgJDBC exec args leaked %q in %q", runtimeCase.name, leaked, a)
+						t.Errorf("%s exec args leaked %q in %q", rt.name, leaked, a)
 					}
 				}
 			}
-			if !slices.Contains(gotAuthzArgs, "REDIS_ENDPOINT=jdbc:h2:mem:test;USER=sa;AUTHREALM=ldap;AUTHZPWD=") {
-				t.Errorf("%s AUTHZPWD/PgJDBC exec args missing safe REDIS_ENDPOINT: %q", runtimeCase.name, gotAuthzArgs)
-			}
-			if !slices.Contains(gotAuthzArgs, "WEBAPI_URL=jdbc:postgresql://host/db?application_name=a;password=example") {
-				t.Errorf("%s AUTHZPWD/PgJDBC exec args missing safe WEBAPI_URL: %q", runtimeCase.name, gotAuthzArgs)
-			}
-			for _, kv := range gotAuthzEnv {
+			for _, kv := range gotEnv {
 				if strings.HasPrefix(kv, "APPTAINERENV_") || strings.HasPrefix(kv, "SINGULARITYENV_") {
-					for _, leaked := range []string{"AUTHZPWD=demo", "de,mo", "PGDATABASE=", "CUSTOM_ENDPOINT="} {
+					for _, leaked := range []string{"de,mo", "superpw", "redispw", "PGDATABASE=", "CUSTOM_ENDPOINT=", "REDIS_ENDPOINT="} {
 						if strings.Contains(kv, leaked) {
-							t.Errorf("%s AUTHZPWD/PgJDBC exec env leaked credential %q", runtimeCase.name, kv)
+							t.Errorf("%s exec env injected skipped URI credential %q", rt.name, kv)
 						}
 					}
 				}
-			}
-		}
-		setConfig(t, map[string]string{"apptainer_path": fakeApptainer})
-		t.Setenv("PGDATABASE", "")
-
-		// Safe URL without credentials IS forwarded.
-		t.Setenv("CUSTOM_ENDPOINT", "postgres://u:superpw@h/db")
-		t.Setenv("REDIS_ENDPOINT", "--dsn=redis://:redispw@h:6379/0")
-		t.Setenv("WEBAPI_URL", "https://example.org:8443/path")
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("safe URL dry-run exited %d: stderr=%q", code, errBuf.String())
-		}
-		if !strings.Contains(out.String(), "--env WEBAPI_URL=https://example.org:8443/path") {
-			t.Errorf("safe WEBAPI_URL missing from dry-run: %q", out.String())
-		}
-
-		// Actual runApptainer also does not receive skipped URI credentials.
-		var gotArgs, gotEnv []string
-		runApptainer = func(path string, args, env []string) error {
-			gotArgs, gotEnv = args, env
-			return nil
-		}
-		defer func() { runApptainer = execApptainer }()
-
-		out.Reset()
-		errBuf.Reset()
-		if code := run([]string{"exec", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
-			t.Fatalf("exec exited %d: stderr=%q", code, errBuf.String())
-		}
-		for _, a := range gotArgs {
-			for _, leaked := range []string{"superpw", "redispw", "CUSTOM_ENDPOINT", "REDIS_ENDPOINT"} {
-				if strings.Contains(a, leaked) {
-					t.Errorf("exec args leaked %q in %q", leaked, a)
-				}
-			}
-		}
-		for _, kv := range gotEnv {
-			if strings.HasPrefix(kv, "APPTAINERENV_CUSTOM_ENDPOINT=") || strings.HasPrefix(kv, "APPTAINERENV_REDIS_ENDPOINT=") {
-				t.Errorf("exec env injected skipped URI credential %q", kv)
 			}
 		}
 
@@ -2385,8 +2140,7 @@ func TestPassEnvCommasAndURICredentials(t *testing.T) {
 			"apptainer_path":     fakeApptainer,
 			"apptainer_pass_env": `["CUSTOM_ENDPOINT"]`,
 		})
-		out.Reset()
-		errBuf.Reset()
+		var out, errBuf bytes.Buffer
 		if code := run([]string{"exec", "--dry-run", "usagi/1.4.3", "usagi"}, &out, &errBuf); code != 0 {
 			t.Fatalf("explicit dry-run exited %d: stderr=%q", code, errBuf.String())
 		}

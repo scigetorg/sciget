@@ -421,3 +421,96 @@ func TestModuleText(t *testing.T) {
 		})
 	}
 }
+
+func TestLocationText(t *testing.T) {
+	t.Run("module entries", func(t *testing.T) {
+		root := t.TempDir()
+		initPath := filepath.Join(root, "init", "bash")
+		if err := os.MkdirAll(filepath.Dir(initPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(initPath, []byte("true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config{overrides: map[string]string{"lmod_init_roots": `["` + root + `"]`}}
+		for _, tt := range []struct {
+			name string
+			init string
+			want string
+		}{
+			{name: "init found", init: initPath, want: onHere + " (init script found)"},
+			{name: "init missing", init: filepath.Join(root, "missing"), want: "Init script not found: " + filepath.Join(root, "missing")},
+			{name: "init outside roots", init: "/elsewhere/init/bash", want: "Can't run: init not under lmod_init_roots"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				c := container{tool: "gromacs", version: "2025.2", init: tt.init, modules: []string{"EESSI/2025.06"}}
+				if got := locationText(cfg, c); got != tt.want {
+					t.Errorf("locationText() = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	})
+	t.Run("containers", func(t *testing.T) {
+		for _, tt := range []struct {
+			name          string
+			onShare       bool
+			mountDir      bool
+			inStore       bool
+			older         bool
+			brokenSymlink bool
+			want          string // {share} is cat.Dir
+			wantHas       string
+		}{
+			{name: "on share", onShare: true, want: onHere + " (neuro share)"},
+			{name: "downloaded", inStore: true, want: onHere + " (downloaded)"},
+			{name: "older build", older: true, want: onHere + " (an older build)"},
+			{name: "missing with unmounted share", want: notHere + ": the neuro share ({share}) is not mounted"},
+			{name: "missing with mounted share", mountDir: true, want: notHere},
+			{name: "stat error", brokenSymlink: true, wantHas: "couldn't check: "},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				c, cat, store := localCatalog(t)
+				cfg, err := readConfig()
+				if err != nil {
+					t.Fatal(err)
+				}
+				layout, _, err := cfg.get("container_layout")
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case tt.onShare:
+					makeContainerPath(t, cat.Dir, layout, c, false)
+				case tt.inStore:
+					makeContainerPath(t, store, layout, c, false)
+				case tt.older:
+					older := c
+					older.buildDate = "20190101"
+					makeContainerPath(t, store, layout, older, false)
+				case tt.mountDir:
+					if err := os.MkdirAll(cat.Dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				case tt.brokenSymlink:
+					p := makeContainerPath(t, cat.Dir, layout, c, false)
+					if err := os.Remove(p); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(p, p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := locationText(cfg, c)
+				if tt.wantHas != "" {
+					if !strings.HasPrefix(got, tt.wantHas) {
+						t.Errorf("locationText() = %q, want prefix %q", got, tt.wantHas)
+					}
+					return
+				}
+				if want := strings.ReplaceAll(tt.want, "{share}", cat.Dir); got != want {
+					t.Errorf("locationText() = %q, want %q", got, want)
+				}
+			})
+		}
+	})
+}

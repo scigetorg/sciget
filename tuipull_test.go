@@ -163,19 +163,39 @@ func TestTUIPull(t *testing.T) {
 			t.Errorf("message %T, launch %+v", cmd(), m.launches[0])
 		}
 	})
-	t.Run("progress never waits for the TUI", func(t *testing.T) {
-		ch := make(chan pullProgressMsg, 1)
-		ch <- pullProgressMsg{done: 1}
-		// What the pull's progress function does when the channel is full.
-		msg := pullProgressMsg{done: 2}
-		select {
-		case ch <- msg:
-		default:
-			<-ch
-			ch <- msg
+	t.Run("progress updates the active install and done formats warnings", func(t *testing.T) {
+		m := pullModel(t)
+		m.s.cfg.overrides["container_dir"] = "/store"
+		m.s.cfg.overrides["auto_pull"] = "true"
+		m.launch(0)
+		p := m.pulls[0]
+		cmd := m.handle(pullProgressMsg{id: p.id, host: "mirror.example", done: 2_500_000, total: 10_000_000})
+		if cmd == nil {
+			t.Fatal("handlePull(pullProgressMsg) did not return a follow-up waitProgress command")
 		}
-		if got := <-ch; got.done != 2 {
-			t.Errorf("kept %+v, want the newest", got)
+		wantProgress := "Downloading itksnap/4.4.0 from mirror.example to /store: 2.5 MB of 10.0 MB (25%)"
+		if got := m.launches[0].detail; got != wantProgress {
+			t.Errorf("progress detail = %q, want %q", got, wantProgress)
+		}
+		m.handle(pullDoneMsg{
+			id:        p.id,
+			loc:       location{path: "/store/itksnap.simg"},
+			installed: "Installed itksnap/4.4.0: module itksnap/4.4.0, 1 command",
+			warnings:  []string{"no checksum in catalog"},
+		})
+		wantDone := "Installed itksnap/4.4.0: module itksnap/4.4.0, 1 command · /store/itksnap.simg · warning: no checksum in catalog"
+		if got := m.launches[0]; got.state != "finished" || got.detail != wantDone {
+			t.Errorf("done launch = %+v, want finished with %q", got, wantDone)
+		}
+	})
+	t.Run("install failure records the error", func(t *testing.T) {
+		m := pullModel(t)
+		m.s.cfg.overrides["auto_pull"] = "true"
+		m.launch(0)
+		m.handle(pullDoneMsg{id: m.pulls[0].id, err: context.DeadlineExceeded})
+		if got := m.launches[0]; len(m.pulls) != 0 || got.state != "failed" ||
+			got.detail != "Couldn't install: "+context.DeadlineExceeded.Error() {
+			t.Errorf("pulls %d, launch %+v", len(m.pulls), got)
 		}
 	})
 }
