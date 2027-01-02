@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,9 @@ import (
 
 func TestPullContainer(t *testing.T) {
 	const good, bad = "a good image", "a bad image"
+	goodSum := fmt.Sprintf("%x", sha256.Sum256([]byte(good)))
+	refused := []string{"not downloading fsl/6.0.3", `catalog "neuro" publishes no SHA-256`,
+		"sciget config set require_checksum false"}
 	// source is one download server: it serves body, or status if set.
 	type source struct {
 		body   string
@@ -30,10 +35,13 @@ func TestPullContainer(t *testing.T) {
 		olderBuild  bool   // an older build of it is in the store
 		apptainer   string // apptainer_path; the fake script when empty
 		warnMissing bool
+		require     bool   // require_checksum
+		sha256      string // the catalog's SHA-256 of the image
 		want        string // the pulled file's content; nothing pulled when empty
 		wantWarn    bool
 		wantErr     []string
 		wantGets    int // GET requests across all sources
+		noRequests  bool
 	}{
 		{name: "pull", sources: []source{{body: good}}, want: good, wantGets: 1},
 		{name: "first source missing", sources: []source{{status: http.StatusNotFound}, {body: good}}, want: good, wantGets: 1},
@@ -41,6 +49,17 @@ func TestPullContainer(t *testing.T) {
 		{name: "already in the store", sources: []source{{body: good}}, inStore: true},
 		{name: "an older build is still pulled", sources: []source{{body: good}}, olderBuild: true, want: good, wantGets: 1},
 		{name: "warning when asked", sources: []source{{body: good}}, warnMissing: true, want: good, wantWarn: true, wantGets: 1},
+		{name: "required checksum, matching", sources: []source{{body: good}}, require: true, sha256: goodSum, want: good, wantGets: 1},
+		{name: "required checksum, not matching", sources: []source{{body: good}}, require: true, sha256: strings.Repeat("0", 64),
+			wantErr: []string{"SHA-256 does not match"}, wantGets: 1},
+		{name: "required checksum, none published", sources: []source{{body: good}}, require: true,
+			wantErr: refused, noRequests: true},
+		{name: "required checksum, none for the newer build", sources: []source{{body: good}}, require: true, olderBuild: true,
+			wantErr: refused, noRequests: true},
+		{name: "required checksum, refused before Apptainer is looked for", sources: []source{{body: good}}, require: true,
+			apptainer: "no-such-apptainer", wantErr: refused, noRequests: true},
+		{name: "required checksum, already in the store", sources: []source{{body: good}}, require: true, inStore: true,
+			noRequests: true},
 		{name: "every source fails", sources: []source{{status: http.StatusNotFound}, {body: bad}},
 			wantErr: []string{"could not download fsl/6.0.3:", "404", "apptainer cannot open the download", "not a SIF"}, wantGets: 1},
 		{name: "no Apptainer", sources: []source{{body: good}}, apptainer: "no-such-apptainer",
@@ -51,10 +70,11 @@ func TestPullContainer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _, store := localCatalog(t)
-			gets := 0
+			gets, requests := 0, 0
 			var urls []string
 			for _, s := range tt.sources {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests++
 					if r.URL.Path != "/fsl_6.0.3_20200905.simg" || s.status != 0 {
 						w.WriteHeader(max(s.status, http.StatusNotFound))
 						return
@@ -85,6 +105,7 @@ func TestPullContainer(t *testing.T) {
 				"cache_dir": filepath.Join(base, "cache"), "container_dir": store,
 				"apptainer_path":        apptainer,
 				"warn_missing_checksum": strconv.FormatBool(tt.warnMissing),
+				"require_checksum":      strconv.FormatBool(tt.require),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -105,6 +126,7 @@ func TestPullContainer(t *testing.T) {
 
 			var warnings []string
 			c.mirrors = urls
+			c.published.sha256 = tt.sha256
 			loc, downloaded, err := pullContainer(context.Background(), cfg, c, nil, func(s string) { warnings = append(warnings, s) })
 			if tt.wantErr != nil {
 				if err == nil {
@@ -120,6 +142,9 @@ func TestPullContainer(t *testing.T) {
 			}
 			if gets != tt.wantGets {
 				t.Errorf("GET requests = %d, want %d", gets, tt.wantGets)
+			}
+			if tt.noRequests && requests != 0 {
+				t.Errorf("requests = %d, want none", requests)
 			}
 			if (len(warnings) > 0) != tt.wantWarn {
 				t.Errorf("warnings = %q, want some: %v", warnings, tt.wantWarn)
@@ -214,6 +239,7 @@ func TestPullOnRun(t *testing.T) {
 		in          io.Reader
 		share       string // "missing" (the default), "present" or "none"
 		noMirrors   bool   // the catalog has no download mirrors
+		require     bool   // require_checksum, with none published
 		wantPull    bool
 		wantAuto    bool     // auto_pull in the file afterwards
 		wantAsked   []string // in the question
@@ -237,6 +263,11 @@ func TestPullOnRun(t *testing.T) {
 		{name: "no mirrors, with auto_pull set", auto: true, wantAuto: true, noMirrors: true,
 			wantErr: `has no download mirrors, so there is nothing to run`},
 		{name: "no mirrors, not interactive", noMirrors: true, wantErr: `has no download mirrors, so there is nothing to run`},
+		{name: "required checksum, so nothing to ask", interactive: true, in: strings.NewReader("\n"), require: true,
+			wantErr: "require_checksum is true"},
+		{name: "required checksum, with auto_pull set", auto: true, wantAuto: true, require: true,
+			wantErr: "require_checksum is true"},
+		{name: "required checksum, not interactive", require: true, wantErr: "require_checksum is true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -269,8 +300,9 @@ func TestPullOnRun(t *testing.T) {
 			path := os.Getenv("SCIGET_CONFIG")
 			if err := writeConfig(path, map[string]string{
 				"cache_dir": filepath.Join(filepath.Dir(store), "cache"), "container_dir": store,
-				"apptainer_path": apptainer,
-				"auto_pull":      strconv.FormatBool(tt.auto),
+				"apptainer_path":   apptainer,
+				"auto_pull":        strconv.FormatBool(tt.auto),
+				"require_checksum": strconv.FormatBool(tt.require),
 			}); err != nil {
 				t.Fatal(err)
 			}

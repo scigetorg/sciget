@@ -66,6 +66,7 @@ var configKeys = []configKey{
 	{name: "network_timeout_seconds", kind: numberKind, check: checkSeconds},
 	{name: "update_url", check: checkHTTPSURL},
 	{name: "warn_missing_checksum", kind: boolKind},
+	{name: "require_checksum", kind: boolKind},
 	{name: "auto_pull", kind: boolKind},
 	{name: "parallel_pulls", kind: numberKind, check: checkParallelPulls},
 	{name: "lmod_init_roots", kind: listKind, check: eachElement(checkHostPath)},
