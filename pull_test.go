@@ -410,6 +410,9 @@ func TestPullAll(t *testing.T) {
 	const good = "a good image"
 	var mu sync.Mutex
 	active, most := 0, 0
+	// Two downloads must overlap: the first GET waits for a second GET to
+	// arrive (up to 2s) so the concurrency check is not sensitive to scheduling.
+	secondArrived := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "fsl_4_") {
 			w.WriteHeader(http.StatusNotFound)
@@ -422,8 +425,20 @@ func TestPullAll(t *testing.T) {
 		mu.Lock()
 		active++
 		most = max(most, active)
+		cur := active
 		mu.Unlock()
-		time.Sleep(50 * time.Millisecond)
+		if cur == 2 {
+			select {
+			case <-secondArrived:
+			default:
+				close(secondArrived)
+			}
+		} else {
+			select {
+			case <-secondArrived:
+			case <-time.After(2 * time.Second):
+			}
+		}
 		w.Write([]byte(good))
 		mu.Lock()
 		active--
