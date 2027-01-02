@@ -4,12 +4,16 @@ import (
 	"cmp"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -333,4 +337,135 @@ func registerCatalog(t *testing.T, catalogs ...catalog) string {
 		t.Fatal(err)
 	}
 	return cacheDir
+}
+
+// A refresh sends the ETag of each file whose copy is intact, and keeps the
+// copy when the server says it has not changed.
+func TestRefreshCatalogETag(t *testing.T) {
+	const apps = `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905"}}}}`
+	const newApps = `{"fsl": {"apps": {"fsl 6.0.4": {"version": "20210101"}}}}`
+	files := map[string]string{"/catalog.json": testCatalogJSON, "/apps.json": apps}
+	etag := func(path string) string { return `"` + sha256Text([]byte(files[path])) + `"` }
+	var got []string // each request's path and status
+	badETag := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tag := cmp.Or(badETag, etag(r.URL.Path))
+		w.Header().Set("ETag", tag)
+		status := http.StatusOK
+		if r.Header.Get("If-None-Match") == tag {
+			status = http.StatusNotModified
+		}
+		got = append(got, r.URL.Path+" "+strconv.Itoa(status))
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			w.Write([]byte(files[r.URL.Path]))
+		}
+	}))
+	defer srv.Close()
+	cat := catalog{Name: "neuro", URL: srv.URL + "/catalog.json", Use: true}
+	cacheDir := registerCatalog(t, cat)
+	dir := cat.dir(cacheDir)
+	step := func(name string, wantChanged bool, wantApps string, want ...string) {
+		t.Helper()
+		got = nil
+		results, err := refreshCatalogs()
+		if err != nil || len(results) != 1 || results[0].err != nil {
+			t.Fatalf("%s: %+v, %v", name, results, err)
+		}
+		if results[0].changed != wantChanged || !slices.Equal(got, want) {
+			t.Errorf("%s: changed %v, requests %q; want %v, %q", name, results[0].changed, got, wantChanged, want)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "apps.json")); err != nil || string(data) != wantApps {
+			t.Errorf("%s: apps.json = %q, %v, want %q", name, data, err, wantApps)
+		}
+	}
+	step("first", true, apps, "/catalog.json 200", "/apps.json 200")
+	if info, err := os.Stat(filepath.Join(dir, etagsFile)); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("%s: %v, %v, want mode 0600", etagsFile, info, err)
+	}
+	step("nothing new", false, apps, "/catalog.json 304", "/apps.json 304")
+	files["/apps.json"] = newApps
+	step("a new apps list", true, newApps, "/catalog.json 304", "/apps.json 200")
+	if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	step("a damaged copy", true, newApps, "/catalog.json 304", "/apps.json 200")
+	if err := os.WriteFile(filepath.Join(dir, etagsFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step("damaged ETags", false, newApps, "/catalog.json 200", "/apps.json 200")
+	badETag = "not quoted"
+	step("ETags that are not valid are still tried once", false, newApps, "/catalog.json 200", "/apps.json 200")
+	if _, err := os.Stat(filepath.Join(dir, etagsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s was kept with nothing valid in it: %v", etagsFile, err)
+	}
+	step("and never sent", false, newApps, "/catalog.json 200", "/apps.json 200")
+}
+
+// Catalogs are refreshed at the same time, up to parallelRefreshes, and
+// reported in catalog order; those of one domains file share its download.
+func TestRefreshCatalogsParallel(t *testing.T) {
+	const n = 2 * parallelRefreshes
+	var mu sync.Mutex
+	active, most, domainGets := 0, 0, 0
+	full := make(chan struct{}) // closed once parallelRefreshes requests overlap
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/domains.json" {
+			mu.Lock()
+			domainGets++
+			mu.Unlock()
+			var domains []string
+			for i := range n {
+				domains = append(domains, fmt.Sprintf(`"d%d": {"appJsonUrl": "%d/apps.json"}`, i, i))
+			}
+			fmt.Fprintf(w, `{"schemaVersion": 1, "domains": {%s}}`, strings.Join(domains, ","))
+			return
+		}
+		mu.Lock()
+		active++
+		if most = max(most, active); active == parallelRefreshes {
+			select {
+			case <-full:
+			default:
+				close(full)
+			}
+		}
+		mu.Unlock()
+		select {
+		case <-full:
+		case <-time.After(5 * time.Second):
+		}
+		mu.Lock()
+		active--
+		mu.Unlock()
+		if r.URL.Path == "/2/apps.json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905"}}}}`)
+	}))
+	defer srv.Close()
+	var cats []catalog
+	for i := range n {
+		cats = append(cats, catalog{Name: fmt.Sprintf("c%d", i), URL: srv.URL + "/domains.json", Domain: fmt.Sprintf("d%d", i), Use: true})
+	}
+	cacheDir := registerCatalog(t, cats...)
+	results, err := refreshCatalogs()
+	if err != nil || len(results) != n {
+		t.Fatalf("got %d results, %v; want %d", len(results), err, n)
+	}
+	for i, r := range results {
+		if failed := i == 2; r.name != cats[i].Name || (r.err != nil) != failed || r.changed == failed {
+			t.Errorf("result %d = %+v", i, r)
+		}
+		if _, err := os.Stat(filepath.Join(cats[i].dir(cacheDir), "apps.json")); (err == nil) != (i != 2) {
+			t.Errorf("%s: apps.json: %v", cats[i].Name, err)
+		}
+	}
+	if most != parallelRefreshes {
+		t.Errorf("at most %d requests at once, want %d", most, parallelRefreshes)
+	}
+	if domainGets != 1 {
+		t.Errorf("the domains file was downloaded %d times, want once", domainGets)
+	}
 }

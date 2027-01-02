@@ -4,6 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestDownloadFile(t *testing.T) {
@@ -173,5 +179,111 @@ func TestNewDownloadClient(t *testing.T) {
 	transport := client.Transport.(*http.Transport)
 	if transport.ResponseHeaderTimeout == 0 || !transport.DisableCompression {
 		t.Errorf("ResponseHeaderTimeout = %v, DisableCompression = %v", transport.ResponseHeaderTimeout, transport.DisableCompression)
+	}
+}
+
+// deadlineConn records the deadlines set on it. Its reads and writes do
+// nothing.
+type deadlineConn struct {
+	net.Conn
+	reads, writes []time.Time
+}
+
+func (c *deadlineConn) Read([]byte) (int, error)          { return 1, nil }
+func (c *deadlineConn) Write(b []byte) (int, error)       { return len(b), nil }
+func (c *deadlineConn) SetReadDeadline(t time.Time) error { c.reads = append(c.reads, t); return nil }
+func (c *deadlineConn) SetWriteDeadline(t time.Time) error {
+	c.writes = append(c.writes, t)
+	return nil
+}
+
+func TestIdleConnDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 30 * time.Second
+		inner := &deadlineConn{}
+		conn := &idleConn{Conn: inner, timeout: timeout}
+		// 3.5 seconds of reads, a millisecond apart: at 0, 1, 2 and 3 s the
+		// deadline moves.
+		for range 3500 {
+			conn.Read(nil)
+			if left := time.Until(inner.reads[len(inner.reads)-1]); left < timeout || left > timeout+deadlineInterval {
+				t.Fatalf("a read has %v, want from %v to %v", left, timeout, timeout+deadlineInterval)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if len(inner.reads) != 4 {
+			t.Errorf("the read deadline was set %d times, want 4", len(inner.reads))
+		}
+		// A write gives a read already waiting the full time.
+		conn.Write(nil)
+		if len(inner.writes) != 1 || time.Until(inner.writes[0]) != timeout {
+			t.Errorf("write deadlines = %v, want one %v away", inner.writes, timeout)
+		}
+		if left := time.Until(inner.reads[len(inner.reads)-1]); len(inner.reads) != 5 || left < timeout {
+			t.Errorf("after a write, a read has %v (set %d times), want at least %v", left, len(inner.reads), timeout)
+		}
+	})
+}
+
+// A server that stops sending still fails the download.
+func TestDownloadStalls(t *testing.T) {
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		if r.Method == http.MethodGet {
+			w.Write([]byte("start"))
+			w.(http.Flusher).Flush()
+			<-stop
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	client, err := newDownloadClient(config{overrides: map[string]string{"network_timeout_seconds": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = downloadFile(context.Background(), client, srv.URL, filepath.Join(t.TempDir(), "fsl.simg"), download{}, nil)
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("error = %v, want a timeout", err)
+	}
+}
+
+// bodyTransport answers every request with size bytes, and records the
+// largest read made of a body.
+type bodyTransport struct{ size, largest int }
+
+func (b *bodyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Length": {strconv.Itoa(b.size)}}, Body: http.NoBody, Request: r}
+	if r.Method == http.MethodGet {
+		resp.Body = &recordedBody{t: b, left: b.size}
+	}
+	return resp, nil
+}
+
+type recordedBody struct {
+	t    *bodyTransport
+	left int
+}
+
+func (b *recordedBody) Read(p []byte) (int, error) {
+	b.t.largest = max(b.t.largest, len(p))
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), b.left)
+	b.left -= n
+	return n, nil
+}
+
+func (b *recordedBody) Close() error { return nil }
+
+func TestDownloadBuffer(t *testing.T) {
+	for _, want := range []download{{}, {sha256: fmt.Sprintf("%x", sha256.Sum256(make([]byte, 1<<20)))}} {
+		transport := &bodyTransport{size: 1 << 20}
+		_, err := downloadFile(context.Background(), &http.Client{Transport: transport}, "https://example.org/x",
+			filepath.Join(t.TempDir(), "fsl.simg"), want, nil)
+		if err != nil || transport.largest != copyBufferSize {
+			t.Errorf("with SHA-256 %q: largest read %d, %v; want %d", want.sha256, transport.largest, err, copyBufferSize)
+		}
 	}
 }

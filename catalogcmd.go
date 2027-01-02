@@ -338,10 +338,11 @@ func newCatalogs(c catalog, system bool) (catalogs []catalog, empty []string, er
 		return nil, nil, err
 	}
 	client.CheckRedirect = httpsOnly
-	data, base, err := readLink(client, c.URL, maxSize)
+	file, err := readLink(client, c.URL, maxSize, nil)
 	if err != nil {
 		return nil, nil, err
 	}
+	data, base := file.data, file.base
 	if !isDomainsFile(data) {
 		cj, apps, err := checkCatalogJSON(data, base)
 		if err != nil {

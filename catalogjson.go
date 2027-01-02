@@ -1,16 +1,22 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 )
 
 // catalogJSON is a catalog's own file: where its apps list is and which
@@ -122,46 +128,124 @@ func resolveLink(base, ref string) (string, error) {
 	return ref, nil
 }
 
-// readLink returns the file at link, a URL or a local path, and what
-// relative links in it resolve against: the URL it was finally served
-// from, after redirects, or the path. A file larger than maxSize bytes is
-// an error.
-func readLink(client *http.Client, link string, maxSize int64) ([]byte, string, error) {
+// linkFile is a file read from a link, a URL or a local path.
+type linkFile struct {
+	data []byte
+	base string // what relative links in it resolve against: the URL it was finally served from, after redirects, or the path
+	etag string // the ETag its server gave it, if any
+}
+
+// readLink returns the file at link. saved, if not nil, is the copy kept
+// from an earlier download of link, returned when the server says it has
+// not changed. A file larger than maxSize bytes is an error.
+func readLink(client *http.Client, link string, maxSize int64, saved *linkFile) (linkFile, error) {
 	if isURL(link) {
-		return downloadCatalog(client, link, maxSize)
+		return downloadCatalog(client, link, maxSize, saved)
 	}
 	f, err := os.Open(link)
 	if err != nil {
-		return nil, "", fmt.Errorf("reading catalog: %w", err)
+		return linkFile{}, fmt.Errorf("reading catalog: %w", err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("reading catalog: %w", err)
+		return linkFile{}, fmt.Errorf("reading catalog: %w", err)
 	}
 	if int64(len(data)) > maxSize {
-		return nil, "", fmt.Errorf("reading catalog: %s is larger than max_catalog_size (%d bytes)", link, maxSize)
+		return linkFile{}, fmt.Errorf("reading catalog: %s is larger than max_catalog_size (%d bytes)", link, maxSize)
 	}
-	return data, link, nil
+	return linkFile{data: data, base: link}, nil
 }
 
-// onceReader returns a readLink that reads each link at most once, so
-// catalogs from one domains file fetch it once per refresh.
-func onceReader(client *http.Client, maxSize int64) func(link string) ([]byte, string, error) {
+// linkReader is readLink with its client and size limit set.
+type linkReader func(link string, saved *linkFile) (linkFile, error)
+
+// onceReader returns a linkReader that reads each link at most once, so
+// catalogs from one domains file fetch it once per refresh. Goroutines may
+// share it: those that want a link being read wait for it. The data it
+// returns is shared, so callers must not change it.
+func onceReader(client *http.Client, maxSize int64) linkReader {
 	type result struct {
-		data []byte
-		base string
+		once sync.Once
+		file linkFile
 		err  error
 	}
-	seen := map[string]result{}
-	return func(link string) ([]byte, string, error) {
-		r, ok := seen[link]
-		if !ok {
-			r.data, r.base, r.err = readLink(client, link, maxSize)
+	var mu sync.Mutex // guards seen
+	seen := map[string]*result{}
+	return func(link string, saved *linkFile) (linkFile, error) {
+		mu.Lock()
+		r := seen[link]
+		if r == nil {
+			r = &result{}
 			seen[link] = r
 		}
-		return r.data, r.base, r.err
+		mu.Unlock()
+		r.once.Do(func() { r.file, r.err = readLink(client, link, maxSize, saved) })
+		return r.file, r.err
 	}
+}
+
+// savedETag is the ETag of a file in a catalog's folder: where the file
+// came from and the SHA-256 of its content, without which it says nothing.
+type savedETag struct {
+	URL    string `json:"url"`
+	ETag   string `json:"etag"`
+	SHA256 string `json:"sha256"`
+}
+
+// etagsFile, in a catalog's folder, maps the folder's file names to their
+// savedETag.
+const etagsFile = "etags.json"
+
+// validETag matches the ETags worth keeping: well formed, and short enough
+// to send back.
+var validETag = regexp.MustCompile(`^(W/)?"[!#-~]{0,256}"$`)
+
+// readSaved returns the named file in a catalog's folder dir as a saved
+// copy of link, or nil if it has no ETag or is not what link gave then.
+func readSaved(dir, name, link string) *linkFile {
+	data, err := os.ReadFile(filepath.Join(dir, etagsFile))
+	if err != nil {
+		return nil
+	}
+	var etags map[string]savedETag
+	if json.Unmarshal(data, &etags) != nil {
+		return nil
+	}
+	saved := etags[name]
+	if saved.URL != link || !validETag.MatchString(saved.ETag) {
+		return nil
+	}
+	content, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil || sha256Text(content) != saved.SHA256 {
+		return nil
+	}
+	return &linkFile{data: content, etag: saved.ETag}
+}
+
+// writeETags replaces the ETags kept in a catalog's folder dir. It reports
+// no error: without them the next refresh downloads everything.
+func writeETags(dir string, etags map[string]savedETag) {
+	path := filepath.Join(dir, etagsFile)
+	maps.DeleteFunc(etags, func(_ string, e savedETag) bool { return !validETag.MatchString(e.ETag) })
+	if len(etags) == 0 {
+		os.Remove(path)
+		return
+	}
+	data, err := json.Marshal(etags)
+	if err != nil {
+		return
+	}
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+		return
+	}
+	writeCatalog(path, data, 0o600) // as url: a query string may carry a token
+}
+
+// sha256Text returns data's SHA-256 as lowercase hex.
+func sha256Text(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // checkHostPath checks p is a path on a Linux host: absolute, clean (so no

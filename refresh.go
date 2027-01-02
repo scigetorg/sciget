@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -73,9 +74,13 @@ type refreshResult struct {
 	err     error
 }
 
-// refreshCatalogs downloads every catalog in use, in order, with a
-// client of network_timeout_seconds. One catalog failing does not stop
-// the others. sciget refresh and the TUI both use it.
+// parallelRefreshes is how many catalogs are refreshed at once.
+const parallelRefreshes = 4
+
+// refreshCatalogs downloads every catalog in use, parallelRefreshes at a
+// time, with a client of network_timeout_seconds, and returns their results
+// in catalog order. One catalog failing does not stop the others. sciget
+// refresh and the TUI both use it.
 func refreshCatalogs() ([]refreshResult, error) {
 	cfg, err := readConfig()
 	if err != nil {
@@ -102,11 +107,18 @@ func refreshCatalogs() ([]refreshResult, error) {
 	client.CheckRedirect = httpsOnly // as the catalog URL itself must be
 	read := onceReader(client, maxSize)
 	started := time.Now() // before the first download, which read may reuse
-	var results []refreshResult
-	for _, cat := range used {
-		changed, empty, err := refreshCatalog(read, cat, cacheDir, started)
-		results = append(results, refreshResult{name: cat.Name, changed: changed, empty: empty, err: err})
+	results := make([]refreshResult, len(used))
+	slots := make(chan struct{}, parallelRefreshes)
+	var wg sync.WaitGroup
+	for i, cat := range used {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			changed, empty, err := refreshCatalog(read, cat, cacheDir, started)
+			results[i] = refreshResult{name: cat.Name, changed: changed, empty: empty, err: err}
+		})
 	}
+	wg.Wait()
 	return results, nil
 }
 
@@ -128,13 +140,25 @@ func newHTTPClient(cfg config) (*http.Client, error) {
 // leaves the copy as it was; a failed write after a file was replaced
 // leaves an incomplete marker until a refresh succeeds. Each success also
 // writes the URL to the folder's url file, dated started, when the
-// downloads began. It writes under the catalog cache lock, and not at all
-// once no catalog listed keeps its copy in that folder, or when a refresh
-// that started later has written it.
-func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog, cacheDir string, started time.Time) (changed, empty bool, err error) {
-	data, base, err := read(cat.URL)
+// downloads began, and keeps the files' ETags, so the next refresh
+// downloads only what changed. A domains file has no copy to keep one for,
+// since only the catalog's part of it is written. It writes under the
+// catalog cache lock, and not at all once no catalog listed keeps its copy
+// in that folder, or when a refresh that started later has written it.
+func refreshCatalog(read linkReader, cat catalog, cacheDir string, started time.Time) (changed, empty bool, err error) {
+	dir := cat.dir(cacheDir)
+	etags := map[string]savedETag{}
+	var saved *linkFile
+	if cat.Domain == "" {
+		saved = readSaved(dir, "catalog.json", cat.URL)
+	}
+	file, err := read(cat.URL, saved)
 	if err != nil {
 		return false, false, err
+	}
+	data := file.data
+	if cat.Domain == "" {
+		etags["catalog.json"] = savedETag{URL: cat.URL, ETag: file.etag, SHA256: sha256Text(data)}
 	}
 	if cat.Domain == "" && isDomainsFile(data) {
 		return false, false, fmt.Errorf("%s is a domains file; run 'sciget catalog add' again for it", cat.URL)
@@ -149,7 +173,7 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 			return false, false, fmt.Errorf("domain %q is no longer in %s", cat.Domain, cat.URL)
 		}
 	}
-	cj, appsLink, err := checkCatalogJSON(data, base)
+	cj, appsLink, err := checkCatalogJSON(data, file.base)
 	if err != nil {
 		return false, false, fmt.Errorf("%s is not a valid catalog JSON: %w", cat.URL, err)
 	}
@@ -159,9 +183,12 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 	empty = appsLink == ""
 	apps := []byte("{}")
 	if !empty {
-		if apps, _, err = read(appsLink); err != nil {
+		appsFile, err := read(appsLink, readSaved(dir, "apps.json", appsLink))
+		if err != nil {
 			return false, false, err
 		}
+		apps = appsFile.data
+		etags["apps.json"] = savedETag{URL: appsLink, ETag: appsFile.etag, SHA256: sha256Text(apps)}
 		var containers []container
 		if cj.Init != "" {
 			containers, err = parseModuleCatalog(apps)
@@ -186,7 +213,6 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 	if err != nil {
 		return false, false, err
 	}
-	dir := cat.dir(cacheDir)
 	if !slices.ContainsFunc(catalogs, func(c catalog) bool { return c.URL != "" && c.dir(cacheDir) == dir }) {
 		return false, empty, nil // removed during the download
 	}
@@ -235,36 +261,46 @@ func refreshCatalog(read func(link string) ([]byte, string, error), cat catalog,
 	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return changed, empty, fmt.Errorf("writing catalog: %w", err)
 	}
+	writeETags(dir, etags)
 	return changed, empty, nil
 }
 
 // downloadCatalog returns the body of a GET of catalogURL, which must
 // answer 200 with at most maxSize bytes, so a catalog URL that names some
-// other, larger file fails before it fills memory. It also returns the URL
-// the body came from, after any redirects.
-func downloadCatalog(client *http.Client, catalogURL string, maxSize int64) ([]byte, string, error) {
+// other, larger file fails before it fills memory. With saved, the copy
+// from an earlier download, it sends that copy's ETag, and returns the copy
+// if the answer is 304.
+func downloadCatalog(client *http.Client, catalogURL string, maxSize int64, saved *linkFile) (linkFile, error) {
 	req, err := http.NewRequest(http.MethodGet, catalogURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("downloading catalog: %w", err)
+		return linkFile{}, fmt.Errorf("downloading catalog: %w", err)
 	}
 	req.Header.Set("User-Agent", "sciget/"+version)
+	conditional := saved != nil && int64(len(saved.data)) <= maxSize
+	if conditional {
+		req.Header.Set("If-None-Match", saved.etag)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("downloading catalog: %w", err)
+		return linkFile{}, fmt.Errorf("downloading catalog: %w", err)
 	}
 	defer resp.Body.Close()
+	base := resp.Request.URL.String()
+	if conditional && resp.StatusCode == http.StatusNotModified {
+		return linkFile{data: saved.data, base: base, etag: saved.etag}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("downloading catalog: %s returned %s", catalogURL, resp.Status)
+		return linkFile{}, fmt.Errorf("downloading catalog: %s returned %s", catalogURL, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("downloading catalog: %w", err)
+		return linkFile{}, fmt.Errorf("downloading catalog: %w", err)
 	}
 	if int64(len(data)) > maxSize {
-		return nil, "", fmt.Errorf("downloading catalog: %s is larger than max_catalog_size (%d bytes)",
+		return linkFile{}, fmt.Errorf("downloading catalog: %s is larger than max_catalog_size (%d bytes)",
 			catalogURL, maxSize)
 	}
-	return data, resp.Request.URL.String(), nil
+	return linkFile{data: data, base: base, etag: resp.Header.Get("ETag")}, nil
 }
 
 // writeCatalog writes data, with mode, to a new temporary file beside path

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // configKey is one setting the config file may hold.
@@ -430,12 +431,22 @@ func findConfigKey(name string) (configKey, error) {
 	return configKey{}, fmt.Errorf("unknown key %q; valid keys: %s", name, strings.Join(names, ", "))
 }
 
+// defaultSettings returns defaults.json decoded, once: every setting not in
+// a config file is looked up in it. Callers must not change the map.
+var defaultSettings = sync.OnceValues(func() (map[string]json.RawMessage, error) {
+	var defaults map[string]json.RawMessage
+	if err := json.Unmarshal(defaultsJSON, &defaults); err != nil {
+		return nil, fmt.Errorf("reading defaults: %w", err)
+	}
+	return defaults, nil
+})
+
 // defaultValue returns the text form of a key's default from
 // defaults.json, with base directories expanded in path keys.
 func defaultValue(name string) (string, error) {
-	var defaults map[string]json.RawMessage
-	if err := json.Unmarshal(defaultsJSON, &defaults); err != nil {
-		return "", fmt.Errorf("reading defaults: %w", err)
+	defaults, err := defaultSettings()
+	if err != nil {
+		return "", err
 	}
 	key, err := findConfigKey(name)
 	if err != nil {
@@ -677,10 +688,13 @@ func checkSeconds(value string) error {
 	return nil
 }
 
+// maxParallelPulls bounds parallel_pulls.
+const maxParallelPulls = 8
+
 func checkParallelPulls(value string) error {
 	n, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || n < 1 || n > 8 {
-		return errors.New("must be from 1 to 8")
+	if err != nil || n < 1 || n > maxParallelPulls {
+		return fmt.Errorf("must be from 1 to %d", maxParallelPulls)
 	}
 	return nil
 }

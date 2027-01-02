@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -93,7 +95,8 @@ func TestPullContainer(t *testing.T) {
 			if apptainer == "" {
 				apptainer = filepath.Join(t.TempDir(), "apptainer")
 				script := "#!/bin/sh\n" +
-					`[ "$1" = --silent ] && [ "$2" = exec ] && [ "$4" = /bin/true ] || exit 2` + "\n" +
+					`[ "$1 $2" = "--silent exec" ] || exit 2; shift 2; [ "$1" = --containall ] && shift` + "\n" +
+					`[ "$1 $2 $4" = "--cleanenv --no-home /bin/true" ] || exit 2` + "\n" +
 					`case "$(head -c 6 "$3")" in "a good") exit 0;; esac` + "\n" +
 					"echo 'FATAL: not a SIF' >&2; exit 1\n"
 				if err := os.WriteFile(apptainer, []byte(script), 0o755); err != nil {
@@ -505,5 +508,95 @@ func TestPullAll(t *testing.T) {
 	}
 	if most != 2 {
 		t.Errorf("at most %d downloads ran at once, want 2", most)
+	}
+}
+
+func TestCheckImage(t *testing.T) {
+	const isolated, fallback = "--silent exec --containall --cleanenv --no-home image.simg /bin/true", "--silent exec --cleanenv --no-home image.simg /bin/true"
+	tests := []struct {
+		name      string
+		script    string // the fake Apptainer, after it logs its arguments
+		cancelled bool   // the context reads as cancelled once Apptainer has run
+		wantRuns  []string
+		wantErr   string
+	}{
+		{name: "opens", script: "exit 0", wantRuns: []string{isolated}},
+		{name: "no --containall on this host", script: `case "$*" in *--containall*) echo "FATAL: no namespaces" >&2; exit 255;; esac`,
+			wantRuns: []string{isolated, fallback}},
+		{name: "not an image", script: `echo "INFO: x" >&2; echo "FATAL: not a SIF" >&2; exit 255`,
+			wantRuns: []string{isolated, fallback}, wantErr: "apptainer cannot open the download: exit status 255: FATAL: not a SIF"},
+		{name: "cancelled", script: "exit 1", cancelled: true, wantRuns: []string{isolated}, wantErr: "exit status 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("SCIGET_TEST_LOG", filepath.Join(dir, "log"))
+			t.Setenv("APPTAINERENV_FOO", "1")
+			t.Setenv("SINGULARITYENV_FOO", "1")
+			t.Setenv("APPTAINER_CACHEDIR", "/cache")
+			apptainer := filepath.Join(dir, "apptainer")
+			script := "#!/bin/sh\n" +
+				`echo "$*" >>"$SCIGET_TEST_LOG"` + "\n" +
+				`[ -z "$APPTAINERENV_FOO$SINGULARITYENV_FOO" ] && [ "$APPTAINER_CACHEDIR" = /cache ] || { echo "wrong environment" >&2; exit 3; }` + "\n" +
+				tt.script + "\n"
+			if err := os.WriteFile(apptainer, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if tt.cancelled {
+				ctx = cancelledAfter{Context: ctx, file: filepath.Join(dir, "log")}
+			}
+			global := []string{"--silent"}
+			err := checkImage(ctx, apptainer, global, "image.simg")
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := lines(string(log)); !slices.Equal(got, tt.wantRuns) {
+				t.Errorf("ran %q, want %q", got, tt.wantRuns)
+			}
+		})
+	}
+}
+
+func TestPullAllSharesConnections(t *testing.T) {
+	c, _, store := localCatalog(t)
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "5")
+		if r.Method == http.MethodGet {
+			w.Write([]byte("image"))
+		}
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	if err := writeConfig(os.Getenv("SCIGET_CONFIG"), map[string]string{
+		"cache_dir": filepath.Join(filepath.Dir(store), "cache"), "container_dir": store,
+		"apptainer_path": "true", "parallel_pulls": "1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cs []container
+	for _, v := range []string{"1", "2", "3"} {
+		cs = append(cs, container{tool: "fsl", version: v, image: "fsl_" + v, buildDate: "20200905", catalog: c.catalog,
+			mirrors: []string{srv.URL + "/{file}"}})
+	}
+	if err := pullAll(context.Background(), io.Discard, io.Discard, cfg, cs); err != nil {
+		t.Fatal(err)
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("%d connections, want 1 for every pull", n)
 	}
 }

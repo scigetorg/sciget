@@ -8,7 +8,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -585,4 +587,27 @@ func TestSystemPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// defaults.json is decoded once, however many settings are read from it.
+func TestDefaultSettingsDecodedOnce(t *testing.T) {
+	first, err := defaultSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for _, key := range configKeys {
+				if _, err := (config{}).getList(key.name); key.kind == listKind && err != nil {
+					t.Error(err)
+				}
+			}
+			again, err := defaultSettings()
+			if err != nil || reflect.ValueOf(again).Pointer() != reflect.ValueOf(first).Pointer() {
+				t.Errorf("defaults were decoded again (%v)", err)
+			}
+		})
+	}
+	wg.Wait()
 }

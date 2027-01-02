@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,17 @@ import (
 // warn receives a warning to show. Cancelling ctx stops the pull and
 // deletes its temporary file.
 func pullContainer(ctx context.Context, cfg config, c container, progress func(host string, done, total int64), warn func(string)) (location, bool, error) {
+	client, err := newDownloadClient(cfg)
+	if err != nil {
+		return location{}, false, err
+	}
+	defer client.CloseIdleConnections()
+	return pullWithClient(ctx, client, cfg, c, progress, warn)
+}
+
+// pullWithClient is pullContainer with a client from newDownloadClient,
+// which several pulls may share to reuse its connections.
+func pullWithClient(ctx context.Context, client *http.Client, cfg config, c container, progress func(host string, done, total int64), warn func(string)) (location, bool, error) {
 	loc, err := locate(cfg, c)
 	var missing notOnMachineError
 	if !errors.As(err, &missing) && !(err == nil && loc.older) {
@@ -68,10 +80,6 @@ func pullContainer(ctx context.Context, cfg config, c container, progress func(h
 		return location{}, false, err
 	}
 	warnMissing, err := cfg.getBool("warn_missing_checksum")
-	if err != nil {
-		return location{}, false, err
-	}
-	client, err := newDownloadClient(cfg)
 	if err != nil {
 		return location{}, false, err
 	}
@@ -149,10 +157,21 @@ func checkRequiredChecksum(cfg config, c container) error {
 // checkImage returns an error unless Apptainer can run /bin/true in the
 // image at path.
 func checkImage(ctx context.Context, apptainer string, global []string, path string) error {
-	args := append(append([]string{}, global...), "exec", path, "/bin/true")
-	out, err := exec.CommandContext(ctx, apptainer, args...).CombinedOutput()
-	if err == nil {
-		return nil
+	// The check needs nothing from the host, so it gets no host variables and
+	// no home folder. --containall isolates it further, but some hosts do not
+	// support it, so a failure with it is tried again without.
+	var out []byte
+	var err error
+	for _, isolation := range [][]string{{"--containall", "--cleanenv", "--no-home"}, {"--cleanenv", "--no-home"}} {
+		args := slices.Concat(global, []string{"exec"}, isolation, []string{path, "/bin/true"})
+		cmd := exec.CommandContext(ctx, apptainer, args...)
+		cmd.Env = cleanFinderEnv(os.Environ())
+		if out, err = cmd.CombinedOutput(); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
 	err = fmt.Errorf("apptainer cannot open the download: %w", err)
 	if out := strings.TrimSpace(string(out)); out != "" {
@@ -325,6 +344,11 @@ func pullAll(ctx context.Context, stdout, stderr io.Writer, cfg config, cs []con
 	if err != nil {
 		return err
 	}
+	client, err := newDownloadClient(cfg)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
 	terminal := isTerminal(stderr)
 	var (
 		mu         sync.Mutex // guards the rest, and the output
@@ -344,7 +368,7 @@ func pullAll(ctx context.Context, stdout, stderr io.Writer, cfg config, cs []con
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			loc, downloaded, err := pullContainer(ctx, cfg, c, func(_ string, d, t int64) {
+			loc, downloaded, err := pullWithClient(ctx, client, cfg, c, func(_ string, d, t int64) {
 				mu.Lock()
 				defer mu.Unlock()
 				done[i], size[i] = d, t

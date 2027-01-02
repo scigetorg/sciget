@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseCatalogJSON(t *testing.T) {
@@ -172,7 +175,7 @@ func TestReadLink(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			data, base, err := readLink(srv.Client(), tt.link, maxSize)
+			file, err := readLink(srv.Client(), tt.link, maxSize, nil)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
@@ -182,8 +185,8 @@ func TestReadLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(data) != "{}" || base != tt.wantBase {
-				t.Errorf("got %q, %q, want %q, %q", data, base, "{}", tt.wantBase)
+			if string(file.data) != "{}" || file.base != tt.wantBase {
+				t.Errorf("got %q, %q, want %q, %q", file.data, file.base, "{}", tt.wantBase)
 			}
 		})
 	}
@@ -198,14 +201,38 @@ func TestOnceReader(t *testing.T) {
 	defer srv.Close()
 	read := onceReader(srv.Client(), maxSize)
 	for range 3 {
-		if _, _, err := read(srv.URL + "/domains.json"); err != nil {
+		if _, err := read(srv.URL+"/domains.json", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := read(srv.URL + "/apps.json"); err != nil {
+	if _, err := read(srv.URL+"/apps.json", nil); err != nil {
 		t.Fatal(err)
 	}
 	if gets != 2 {
 		t.Errorf("server saw %d requests, want 2", gets)
+	}
+}
+
+func TestOnceReaderConcurrent(t *testing.T) {
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gets.Add(1)
+		time.Sleep(20 * time.Millisecond) // so the other readers find it unfinished
+		w.Write([]byte(r.URL.Path))
+	}))
+	defer srv.Close()
+	read := onceReader(srv.Client(), maxSize)
+	var wg sync.WaitGroup
+	for i := range 20 {
+		path := []string{"/a.json", "/b.json"}[i%2]
+		wg.Go(func() {
+			if file, err := read(srv.URL+path, nil); err != nil || string(file.data) != path {
+				t.Errorf("read %s = %q, %v", path, file.data, err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := gets.Load(); n != 2 {
+		t.Errorf("server saw %d requests, want one for each link", n)
 	}
 }
