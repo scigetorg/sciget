@@ -364,6 +364,7 @@ func TestWriteConfigList(t *testing.T) {
 		{"network_timeout_seconds", "30"},
 		{"update_url", updateURL},
 		{"warn_missing_checksum", "false"},
+		{"require_checksum", "false"},
 		{"auto_pull", "false"},
 		{"parallel_pulls", "3"},
 		{"lmod_init_roots", `["/cvmfs/software.eessi.io"]`},

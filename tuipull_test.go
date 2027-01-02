@@ -75,6 +75,14 @@ func TestTUIPull(t *testing.T) {
 			t.Errorf("asking %q, pulls %d", m.asking, len(m.pulls))
 		}
 	})
+	t.Run("a required checksum that is missing is not asked about", func(t *testing.T) {
+		m := pullModel(t)
+		m.s.cfg.overrides["require_checksum"] = "true"
+		if cmd := m.launch(0); cmd != nil || m.asking != "" || len(m.pulls) != 0 ||
+			!strings.Contains(m.statusFor().detail, "require_checksum is true") {
+			t.Errorf("command %v, asking %q, pulls %d, status %+v", cmd != nil, m.asking, len(m.pulls), m.statusFor())
+		}
+	})
 	t.Run("no", func(t *testing.T) {
 		m := pullModel(t)
 		m.launch(0)

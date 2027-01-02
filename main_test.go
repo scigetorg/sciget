@@ -193,6 +193,7 @@ func TestRun(t *testing.T) {
 		"network_timeout_seconds\t30\tdefault\n" +
 		"update_url\thttps://github.com/scigetorg/sciget/releases/latest\tdefault\n" +
 		"warn_missing_checksum\tfalse\tdefault\n" +
+		"require_checksum\tfalse\tdefault\n" +
 		"auto_pull\tfalse\tdefault\n" +
 		"parallel_pulls\t3\tdefault\n" +
 		"lmod_init_roots\t[\"/cvmfs/software.eessi.io\"]\tdefault\n"

@@ -326,7 +326,17 @@ the machine (on its catalog's share, or downloaded before) into
 `container_dir` (default `~/.local/share/sciget/containers`). It tries each of its catalog's `downloadUrls` in turn. A download counts only when its size matches what the server
 reported, its SHA-256 matches the catalog's (when the catalog gives
 one), and Apptainer can open it. Set `warn_missing_checksum` to true to be
-told when no SHA-256 was published. Before downloading, sciget checks the
+told when no SHA-256 was published, or `require_checksum` to true to refuse
+such a download before anything is fetched:
+
+```sh
+sciget config set require_checksum true
+```
+
+It is off by default, because many catalog images have no SHA-256 yet. It
+covers downloads only: a container already on the machine, or on a share
+such as CVMFS, still runs. With `--system` it is a default for every user,
+who can still change it. Before downloading, sciget checks the
 disk has room (quotas are not seen).
 
 Running a container that is not on the machine (`sciget exec`, `sciget

@@ -51,6 +51,9 @@ func pullContainer(ctx context.Context, cfg config, c container, progress func(h
 	if err != nil {
 		return location{}, false, err
 	}
+	if err := checkRequiredChecksum(cfg, c); err != nil {
+		return location{}, false, err
+	}
 	apptainer, _, err := cfg.get("apptainer_path")
 	if err != nil {
 		return location{}, false, err
@@ -132,6 +135,17 @@ func downloadURLs(c container) ([]string, error) {
 	return urls, nil
 }
 
+// checkRequiredChecksum returns an error if require_checksum forbids
+// downloading c, because its catalog publishes no SHA-256 for it.
+func checkRequiredChecksum(cfg config, c container) error {
+	required, err := cfg.getBool("require_checksum")
+	if err != nil || !required || c.published.sha256 != "" {
+		return err
+	}
+	return fmt.Errorf("not downloading %s: catalog %q publishes no SHA-256 for it and require_checksum is true; "+
+		"to download it anyway: sciget config set require_checksum false", c.name(), c.catalog)
+}
+
 // checkImage returns an error unless Apptainer can run /bin/true in the
 // image at path.
 func checkImage(ctx context.Context, apptainer string, global []string, path string) error {
@@ -187,6 +201,10 @@ func pullOnRun(cfg config, c container, in io.Reader, stderr io.Writer, interact
 		_, err := pullQuestion(cfg, c)
 		return location{}, err
 	}
+	// Here too, so that advice to pull is not given when a pull would fail.
+	if err := checkRequiredChecksum(cfg, c); err != nil {
+		return location{}, err
+	}
 	auto, err := cfg.getBool("auto_pull")
 	if err != nil {
 		return location{}, err
@@ -231,7 +249,8 @@ func pullOnRun(cfg config, c container, in io.Reader, stderr io.Writer, interact
 
 // pullQuestion returns the question asked before pulling c: where it was
 // looked for, what may be wrong with the share, and where it would go.
-// When c's catalog has no mirrors, it returns that as an error instead.
+// When c's catalog has no mirrors, or require_checksum forbids the download,
+// it returns that as an error instead.
 func pullQuestion(cfg config, c container) (string, error) {
 	store, _, err := cfg.get("container_dir")
 	if err != nil {
@@ -260,6 +279,9 @@ func pullQuestion(cfg config, c container) (string, error) {
 		// Nothing to download from, so nothing to ask.
 		return "", fmt.Errorf("%s Catalog %q has no download mirrors, so there is nothing to run until the share has it or the catalog adds downloadUrls.",
 			strings.Join(lines, " "), c.catalog)
+	}
+	if err := checkRequiredChecksum(cfg, c); err != nil {
+		return "", err
 	}
 	return strings.Join(lines, "\n") + "\nDownload it to " + printable(store) + "?\n" +
 		"[y]es, [n]o, [A]lways (yes, saved as the default): ", nil
