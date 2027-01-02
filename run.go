@@ -213,7 +213,8 @@ type launchSettings struct {
 	global         []string        // apptainer_global_args
 	verbArgs       []string        // apptainer_exec_args or apptainer_shell_args
 	extra          []string        // apptainer_extra_args
-	catalog        []string        // the container's apptainer_args, if use_catalog_args
+	catalog        []string        // the container's allowed apptainer_args, if use_catalog_args
+	ignored        []string        // its apptainer_args left out of catalog, if use_catalog_args
 	passEnv        []string        // apptainer_pass_env plus allowed catalog passEnv/pass_env
 	catalogPassEnv map[string]bool // names in passEnv that came only from catalog metadata
 	xauthorityVar  string
@@ -251,7 +252,9 @@ func readLaunchSettings(cfg config, verb string, c container) (launchSettings, e
 	}
 	configPassEnv := mergeUnique(s.passEnv)
 	if useCatalog {
-		s.catalog = c.apptainerArgs
+		if s.catalog, s.ignored, err = splitCatalogArgs(c.apptainerArgs); err != nil {
+			return s, fmt.Errorf("catalog entry for %s has %w", c.name(), err)
+		}
 		allowed := allowedCatalogPassEnv(c.passEnv)
 		s.passEnv = mergeUnique(configPassEnv, allowed)
 		for _, name := range allowed {
@@ -1343,6 +1346,10 @@ func runContainerVerb(cmd *cobra.Command, verb string, args []string, dryRun, co
 	settings, err := readLaunchSettings(cfg, verb, c)
 	if err != nil {
 		return err
+	}
+	if len(settings.ignored) > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: ignoring apptainer_args that sciget does not accept from a catalog, set for %s by catalog %q: %s\n",
+			c.name(), c.catalog, shellJoin(settings.ignored))
 	}
 	path, err := exec.LookPath(settings.apptainer)
 	if err != nil {

@@ -24,7 +24,7 @@ type container struct {
 	buildDate     string // "20200905"
 	licences      []string
 	dois          []string
-	apptainerArgs []string // added to every run; all entries agree
+	apptainerArgs []string // as the catalog lists them, see splitCatalogArgs; all entries agree
 	passEnv       []string // host variables requested by the catalog and container; all entries agree
 	categories    []string
 	graphical     bool     // some entry has a graphical command
@@ -323,9 +323,69 @@ func hasWord(s, word string) bool {
 	return false
 }
 
-// valueOptions are the apptainer_args options whose next word is their
-// value. Add one when a catalog needs it.
-var valueOptions = []string{"--bind", "-B"}
+// catalogFlags are the Apptainer options without a value that a catalog's
+// apptainer_args may set. Add one when a catalog needs it.
+var catalogFlags = []string{
+	"--nv", "--rocm",
+	"--contain", "-c", "--containall", "-C", "--compat", "--cleanenv", "-e",
+	"--ipc", "-i", "--pid", "-p", "--uts", "--net", "-n", "--userns", "-u",
+	"--no-home", "--no-init", "--no-umask", "--no-eval", "--no-privs",
+	"--writable-tmpfs",
+}
+
+// catalogOptions are the options with a value that apptainer_args may set,
+// each with the values it may have.
+var catalogOptions = map[string]func(value string) bool{
+	"--bind":    isFuseDevice,
+	"-B":        isFuseDevice,
+	"--pwd":     func(value string) bool { return checkHostPath(value) == nil },
+	"--cwd":     func(value string) bool { return checkHostPath(value) == nil },
+	"--network": networkNames.MatchString,
+}
+
+func isFuseDevice(value string) bool { return value == "/dev/fuse" }
+
+// networkNames matches a comma-separated list of Apptainer network names.
+var networkNames = regexp.MustCompile(`^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$`)
+
+// splitCatalogArgs splits a catalog entry's apptainer_args into those
+// sciget passes to Apptainer, in catalogFlags or catalogOptions, and those
+// it ignores. The arguments go before the image, so a stray word would be
+// read as the image: each must be an option or the value of the one before
+// it, or it is an error. A word after an option in neither list is taken as
+// that option's value and ignored with it.
+func splitCatalogArgs(args []string) (allowed, ignored []string, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if len(arg) < 2 || arg[0] != '-' || arg == "--" {
+			return nil, nil, fmt.Errorf("apptainer_args element %q, which is not an option or its value", arg)
+		}
+		name, value, joined := arg, "", false
+		if strings.HasPrefix(arg, "--") {
+			name, value, joined = strings.Cut(arg, "=")
+		}
+		words := args[i : i+1]
+		ok := slices.Contains(catalogFlags, arg)
+		if valid, takesValue := catalogOptions[name]; takesValue {
+			if !joined {
+				if i+1 == len(args) || args[i+1] == "" || args[i+1][0] == '-' {
+					return nil, nil, fmt.Errorf("apptainer_args option %q without a value", arg)
+				}
+				value, words = args[i+1], args[i:i+2]
+			}
+			ok = valid(value)
+		} else if !ok && !joined && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			words = args[i : i+2]
+		}
+		i += len(words) - 1
+		if ok {
+			allowed = append(allowed, words...)
+		} else {
+			ignored = append(ignored, words...)
+		}
+	}
+	return allowed, ignored, nil
+}
 
 // parseCatalog returns the containers in data, the JSON of apps.json,
 // sorted by tool and then by version. rule says which entries run on this
@@ -381,20 +441,9 @@ func parseCatalog(data []byte, rule archRule) ([]container, error) {
 			}
 			published := download{size: app.Size, sha256: app.SHA256}
 
-			// The arguments go before the image, so a stray word would be
-			// read as the image: each is an option, and an option in
-			// valueOptions is followed by exactly one value.
-			args := app.ApptainerArgs
-			for i := 0; i < len(args); i++ {
-				if len(args[i]) < 2 || args[i][0] != '-' || args[i] == "--" {
-					return nil, fmt.Errorf("catalog entry %q has apptainer_args element %q, which is not an option or its value", key, args[i])
-				}
-				if slices.Contains(valueOptions, args[i]) {
-					i++
-					if i == len(args) || args[i] == "" || args[i][0] == '-' {
-						return nil, fmt.Errorf("catalog entry %q has apptainer_args option %q without a value", key, args[i-1])
-					}
-				}
+			// Options sciget ignores are reported when the container runs.
+			if _, _, err := splitCatalogArgs(app.ApptainerArgs); err != nil {
+				return nil, fmt.Errorf("catalog entry %q has %w", key, err)
 			}
 
 			for _, name := range app.PassEnv {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -230,7 +231,7 @@ func TestRun(t *testing.T) {
 		wantList         []catalog         // catalogs.json afterwards, when set
 		wantListSame     bool              // catalogs.json is byte for byte as written
 		wantCaches       []string          // names of the dirs in cache_dir/catalogs afterwards, when set
-		wantRequests     []string          // paths the server was asked for, when set
+		wantRequests     []string          // paths the server was asked for, sorted, when set
 		wantCode         int
 		wantStdout       string // exact, unless wantStdoutHas is set; <store> and <cwd> as in wantExec
 		wantStdoutHas    string // checks only that stdout contains this
@@ -452,10 +453,15 @@ func TestRun(t *testing.T) {
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env", "PS1=mine"]}`,
 			stored:     []string{fslStored},
 			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env PS1=mine <store>/" + fslStored + "\n"},
-		{name: "the prompt gives way to catalog arguments", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
-			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--env=A=1,PS1=x"]}}}}`}},
+		{name: "catalog arguments not accepted are ignored with a warning", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: []testCatalog{{name: "neuroimaging", apps: `{"fsl": {"apps": {"fsl 6.0.3": {"version": "20200905", "apptainer_args": ["--env=A=1,PS1=x", "--bind", "/a:/b", "--nv"]}}}}`}},
 			config:   `{"apptainer_path": "/bin/sh"}`, stored: []string{fslStored},
-			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env=A=1,PS1=x <store>/" + fslStored + "\n"},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --nv " + fslPrompt + "<store>/" + fslStored + "\n",
+			wantStderr: "warning: ignoring apptainer_args that sciget does not accept from a catalog, set for fsl/6.0.3 by catalog \"neuroimaging\": --env=A=1,PS1=x --bind /a:/b\n"},
+		{name: "the same arguments from the user's config are kept", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
+			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_extra_args": ["--env=A=1,PS1=x", "--bind", "/a:/b"]}`,
+			stored:     []string{fslStored},
+			wantStdout: "/bin/sh --silent shell --cleanenv --pwd <cwd> --env=A=1,PS1=x --bind /a:/b <store>/" + fslStored + "\n"},
 		{name: "the prompt gives way to PS1 in apptainer_pass_env", args: []string{"shell", "--container", "--dry-run", "fsl/6.0.3"},
 			catalogs: neuroimaging, config: `{"apptainer_path": "/bin/sh", "apptainer_pass_env": ["PS1"]}`,
 			stored: []string{fslStored}, env: map[string]string{"PS1": "mine> "},
@@ -774,10 +780,10 @@ func TestRun(t *testing.T) {
 			wantStderrHas: "is larger than max_catalog_size (10 bytes)"},
 		{name: "refresh when up to date", args: []string{"refresh"}, catalogs: neuroimaging,
 			serve: map[string]string{"neuroimaging": fslCatalog}, wantStdout: "Catalog \"neuroimaging\" is up to date.\n"},
-		{name: "refresh in order", args: []string{"refresh"},
+		{name: "refresh reports in order", args: []string{"refresh"},
 			catalogs:     []testCatalog{{name: "mylab"}, {name: "neuroimaging", apps: fslCatalog}},
 			serve:        map[string]string{"mylab": labCatalog, "neuroimaging": fslCatalog},
-			wantRequests: []string{"/mylab/catalog.json", "/mylab/apps.json", "/neuroimaging/catalog.json", "/neuroimaging/apps.json"},
+			wantRequests: []string{"/mylab/apps.json", "/mylab/catalog.json", "/neuroimaging/apps.json", "/neuroimaging/catalog.json"},
 			wantStdout:   "Catalog \"mylab\" updated.\nCatalog \"neuroimaging\" is up to date.\n"},
 		{name: "refresh carries on after a failure", args: []string{"refresh"},
 			catalogs: []testCatalog{{name: "cryoem"}, {name: "neuroimaging"}},
@@ -790,7 +796,7 @@ func TestRun(t *testing.T) {
 		{name: "refresh skips catalogs not in use", args: []string{"refresh"},
 			catalogs:     []testCatalog{{name: "old", unused: true}, {name: "neuroimaging"}},
 			serve:        map[string]string{"old": fslCatalog, "neuroimaging": fslCatalog},
-			wantRequests: []string{"/neuroimaging/catalog.json", "/neuroimaging/apps.json"},
+			wantRequests: []string{"/neuroimaging/apps.json", "/neuroimaging/catalog.json"},
 			wantStdout:   "Catalog \"neuroimaging\" updated.\n"},
 		{name: "refresh without catalogs", args: []string{"refresh"}, wantCode: 1, wantStderr: noCatalogs},
 		{name: "refresh with none in use", args: []string{"refresh"}, wantCode: 1, wantStderr: noneInUse,
@@ -1255,10 +1261,13 @@ func TestRun(t *testing.T) {
 			defer func() { runSession = runSessionShell }()
 
 			base := ""
+			var mu sync.Mutex // guards requests
 			var requests []string
 			if tt.serve != nil {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
 					requests = append(requests, r.URL.Path)
+					mu.Unlock()
 					name, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 					body, ok := tt.serve[name]
 					if file == "catalog.json" {
@@ -1493,6 +1502,7 @@ func TestRun(t *testing.T) {
 					t.Errorf("cache dirs = %q, want %q", names, tt.wantCaches)
 				}
 			}
+			slices.Sort(requests) // catalogs are refreshed at the same time
 			if tt.wantRequests != nil && !slices.Equal(requests, tt.wantRequests) {
 				t.Errorf("requests = %q, want %q", requests, tt.wantRequests)
 			}

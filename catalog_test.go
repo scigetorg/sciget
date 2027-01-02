@@ -620,3 +620,65 @@ func TestReadContainersMergesPassEnv(t *testing.T) {
 		t.Errorf("usagi passEnv = %q, want %q", cs[1].passEnv, want)
 	}
 }
+
+func TestSplitCatalogArgs(t *testing.T) {
+	tests := []struct {
+		name             string
+		args             []string
+		allowed, ignored []string
+		wantErr          string
+	}{
+		{name: "none"},
+		{name: "the FUSE device", args: []string{"--bind", "/dev/fuse"}, allowed: []string{"--bind", "/dev/fuse"}},
+		{name: "the FUSE device, short", args: []string{"-B", "/dev/fuse"}, allowed: []string{"-B", "/dev/fuse"}},
+		{name: "the FUSE device, joined", args: []string{"--bind=/dev/fuse"}, allowed: []string{"--bind=/dev/fuse"}},
+		{name: "other binds", args: []string{"--bind", "/etc", "-B", "/a:/b", "--bind=/c", "--bind", "/dev/fuse,/etc", "--bind", "/dev/fuse:/x", "--bind", "/dev/fuse/", "--bind="},
+			ignored: []string{"--bind", "/etc", "-B", "/a:/b", "--bind=/c", "--bind", "/dev/fuse,/etc", "--bind", "/dev/fuse:/x", "--bind", "/dev/fuse/", "--bind="}},
+		{name: "a short bind joined to its value", args: []string{"-B/dev/fuse", "-B=/etc"}, ignored: []string{"-B/dev/fuse", "-B=/etc"}},
+		{name: "flags", args: []string{"--nv", "--rocm", "--ipc", "--writable-tmpfs", "--containall", "--no-home", "--cleanenv"},
+			allowed: []string{"--nv", "--rocm", "--ipc", "--writable-tmpfs", "--containall", "--no-home", "--cleanenv"}},
+		{name: "a flag with a value", args: []string{"--cleanenv=false"}, ignored: []string{"--cleanenv=false"}},
+		{name: "a folder and a network", args: []string{"--pwd", "/opt", "--cwd=/opt", "--net", "--network", "none", "--network=a,b"},
+			allowed: []string{"--pwd", "/opt", "--cwd=/opt", "--net", "--network", "none", "--network=a,b"}},
+		{name: "values that are not valid", args: []string{"--pwd", "a/../b", "--network", "../x"}, ignored: []string{"--pwd", "a/../b", "--network", "../x"}},
+		{name: "options not accepted, among ones that are", args: []string{"--nv", "--env", "A=1", "--ipc", "--env=B=2", "--fakeroot", "--overlay", "/x", "--bind", "/dev/fuse"},
+			allowed: []string{"--nv", "--ipc", "--bind", "/dev/fuse"}, ignored: []string{"--env", "A=1", "--env=B=2", "--fakeroot", "--overlay", "/x"}},
+		{name: "an option not accepted, last", args: []string{"--env"}, ignored: []string{"--env"}},
+		{name: "two words after an option", args: []string{"--env", "A=1", "/other.sif"}, wantErr: `apptainer_args element "/other.sif"`},
+		{name: "a word after a flag", args: []string{"--nv", "/other.sif"}, wantErr: `apptainer_args element "/other.sif"`},
+		{name: "no value", args: []string{"--pwd", "--nv"}, wantErr: `apptainer_args option "--pwd" without a value`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			allowed, ignored, err := splitCatalogArgs(tt.args)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(allowed, tt.allowed) || !slices.Equal(ignored, tt.ignored) {
+				t.Errorf("got %q, %q, %v; want %q, %q", allowed, ignored, err, tt.allowed, tt.ignored)
+			}
+		})
+	}
+}
+
+// An option that is not accepted costs its own container the option, not
+// the catalog its containers.
+func TestParseCatalogKeepsEntriesWithIgnoredArgs(t *testing.T) {
+	cs, err := parseCatalog([]byte(`{"fsl":{"apps":{
+		"fsl 1":{"version":"1","apptainer_args":["--env","A=1","--nv"]},
+		"fsl 2":{"version":"1"}}}}`), archRule{})
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("got %d containers, %v; want 2", len(cs), err)
+	}
+	s, err := readLaunchSettings(config{}, "exec", cs[0])
+	if err != nil || !slices.Equal(s.catalog, []string{"--nv"}) || !slices.Equal(s.ignored, []string{"--env", "A=1"}) {
+		t.Errorf("catalog, ignored = %q, %q, %v", s.catalog, s.ignored, err)
+	}
+	s, err = readLaunchSettings(config{overrides: map[string]string{"use_catalog_args": "false"}}, "exec", cs[0])
+	if err != nil || len(s.catalog) != 0 || len(s.ignored) != 0 {
+		t.Errorf("use_catalog_args false: catalog, ignored = %q, %q, %v; want none", s.catalog, s.ignored, err)
+	}
+}

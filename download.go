@@ -69,7 +69,8 @@ func downloadFile(ctx context.Context, client *http.Client, url, dest string, wa
 	// One byte past the size is enough to know the body is too long, so a
 	// server that sends more cannot fill the disk.
 	body := &progressReader{r: io.LimitReader(resp.Body, size+1), total: size, progress: progress}
-	n, err := io.Copy(w, body)
+	// Hiding the file's ReadFrom makes CopyBuffer use the buffer.
+	n, err := io.CopyBuffer(struct{ io.Writer }{w}, body, make([]byte, copyBufferSize))
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -90,6 +91,9 @@ func downloadFile(ctx context.Context, client *http.Client, url, dest string, wa
 	}
 	return f.Name(), nil
 }
+
+// copyBufferSize is how much of a download is read and written at once.
+const copyBufferSize = 256 << 10
 
 // headSize returns the size a HEAD request for url reports.
 func headSize(ctx context.Context, client *http.Client, url string) (int64, error) {
@@ -171,8 +175,9 @@ func newDownloadClient(cfg config) (*http.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		return idleConn{Conn: conn, timeout: timeout}, nil
+		return &idleConn{Conn: conn, timeout: timeout}, nil
 	}
+	transport.MaxIdleConnsPerHost = maxParallelPulls // so pulls sharing the client reuse connections
 	transport.ResponseHeaderTimeout = timeout
 	// Asking for gzip would let a server send a body whose length differs
 	// from the size HEAD reports.
@@ -180,19 +185,34 @@ func newDownloadClient(cfg config) (*http.Client, error) {
 	return &http.Client{Transport: transport, CheckRedirect: httpsOnly}, nil
 }
 
+// deadlineInterval is how often an idleConn moves its read deadline.
+const deadlineInterval = time.Second
+
 // idleConn is a connection whose every read and write must make progress
-// within timeout.
+// within timeout; a read may take up to deadlineInterval longer. Like
+// net/http, callers must not read from it concurrently.
 type idleConn struct {
 	net.Conn
 	timeout time.Duration
+	moved   time.Time // when Read last moved the read deadline
 }
 
-func (c idleConn) Read(b []byte) (int, error) {
-	c.Conn.SetReadDeadline(time.Now().Add(c.timeout))
+func (c *idleConn) Read(b []byte) (int, error) {
+	// A fast download reads thousands of times a second, so the deadline
+	// moves at most once per interval. The extra interval keeps it at least
+	// timeout away from every read.
+	if now := time.Now(); now.Sub(c.moved) >= deadlineInterval {
+		c.Conn.SetReadDeadline(now.Add(c.timeout + deadlineInterval))
+		c.moved = now
+	}
 	return c.Conn.Read(b)
 }
 
-func (c idleConn) Write(b []byte) (int, error) {
-	c.Conn.SetWriteDeadline(time.Now().Add(c.timeout))
+func (c *idleConn) Write(b []byte) (int, error) {
+	now := time.Now()
+	c.Conn.SetWriteDeadline(now.Add(c.timeout))
+	// A read may already be waiting on a kept-alive connection, so the
+	// answer to this write gets the full time too.
+	c.Conn.SetReadDeadline(now.Add(c.timeout + deadlineInterval))
 	return c.Conn.Write(b)
 }

@@ -122,7 +122,7 @@ func TestRefreshCatalogLock(t *testing.T) {
 			cacheDir := registerCatalog(t, cat)
 			read := onceReader(nil, maxSize)
 			first := true
-			during := func(link string) ([]byte, string, error) {
+			during := func(link string, saved *linkFile) (linkFile, error) {
 				if first {
 					first = false
 					// In another goroutine, so a lock held here fails the test
@@ -146,7 +146,7 @@ func TestRefreshCatalogLock(t *testing.T) {
 					}
 					wg.Wait()
 				}
-				return read(link)
+				return read(link, saved)
 			}
 			changed, _, err := refreshCatalog(during, cat, cacheDir, time.Now())
 			if err != nil || changed != tt.wantChanged {

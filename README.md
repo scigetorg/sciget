@@ -138,8 +138,7 @@ embedded URI-credential filtering inspects runtime values at launch time.
   rejected for both `--env` and `APPTAINERENV_*` because Apptainer evaluates
   injected values inside the container unless `--no-eval` is set.
 - **Safeguards and trust boundary:** Adding a catalog trusts its publisher
-  (container images, `apptainer_args` and `$HOME` access are already in its
-  control). As a safeguard against accidental leakage into `--env` arguments,
+  (container images and `$HOME` access are already in its control). As a safeguard against accidental leakage into `--env` arguments,
   child environments and `--dry-run` output, sciget skips reserved
   host/runtime variables (such as `PATH`, `LD_*`, `GLIBC_TUNABLES`,
   `APPTAINER*`, `JAVA_*`, `PYTHON*`, `R_HOME`, `R_DEFAULT_PACKAGES`,
@@ -163,17 +162,33 @@ embedded URI-credential filtering inspects runtime values at launch time.
   Forwarding a path-valued variable (such as `PGPASSFILE`, `USAGI_INDEX_DIR`,
   `WHITERABBIT_EXTRA_JDBC_DIR`, `DBT_PROFILES_DIR`, `EUNOMIA_DATA_FOLDER`, or
   `DATABASECONNECTOR_JAR_FOLDER`) does not bind the path automatically; ensure
-  the path is under `$HOME` or bound via `apptainer_extra_args`, catalog
-  `apptainer_args`, or `APPTAINER_BINDPATH`.
+  the path is under `$HOME` or bound via `apptainer_extra_args` or
+  `APPTAINER_BINDPATH`.
 - **Precedence:** Values forwarded through `--env` override container image
   defaults and `APPTAINERENV_*`. Comma-containing values forwarded through
   `APPTAINERENV_*`/`SINGULARITYENV_*` override container image defaults and
   any inherited `APPTAINERENV_*`/`SINGULARITYENV_*` for that variable, while
   explicit `--env`, `--env-file`, and `APPTAINER_ENV_FILE` overrides (for
-  example via `apptainer_extra_args`, catalog `apptainer_args`, or the host
-  environment) still take precedence. Command discovery (`sciget install` and
+  example via `apptainer_extra_args` or the host environment) still take precedence. Command discovery (`sciget install` and
   sessions) strips `APPTAINERENV_*` and `SINGULARITYENV_*` so host overrides
   do not pollute cached command lists.
+
+### Catalog arguments
+
+With `use_catalog_args` on, an entry's `apptainer_args` are added to the
+Apptainer command line, if they are among these:
+
+- `--nv`, `--rocm`
+- `--contain`, `--containall`, `--compat`, `--cleanenv`, `--ipc`, `--pid`,
+  `--uts`, `--net`, `--userns` and their short forms
+- `--no-home`, `--no-init`, `--no-umask`, `--no-eval`, `--no-privs`,
+  `--writable-tmpfs`
+- `--network <names>`, and `--pwd` or `--cwd` with an absolute path
+- `--bind /dev/fuse` or `-B /dev/fuse`, and no other bind
+
+sciget ignores any other option, with a warning on stderr when the container
+runs. To use one, set it yourself in `apptainer_extra_args`: your own
+arguments are passed as they are.
 
 A catalog name can be almost any text: it must not start with "." or "-",
 start or end with a space, or have "/", "\\", "..", ":" or a control
